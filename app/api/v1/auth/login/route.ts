@@ -4,17 +4,26 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { NextRequest, NextResponse } from "next/server";
 
-export async function POST(req: NextRequest) {
-  const { email, password } = await req.json();
+const ROLE_HOME: Record<string, string> = {
+  admin: "/admin",
+  receptionist: "/receptionist",
+  instructor: "/instructor",
+  member: "/member",
+};
 
+export async function POST(req: NextRequest) {
   try {
+    const { email, password } = await req.json();
+
     if (!email || !password)
       return NextResponse.json(
         { success: false, message: "Invalid Parameters" },
         { status: 400 },
       );
     await connectDB();
-    const user = await userModel.findOne({ email: email });
+    const user = await userModel
+      .findOne({ email: email.toLowerCase().trim() })
+      .select("+password");
     if (!user)
       return NextResponse.json(
         { success: false, message: "User doesn't exist" },
@@ -26,8 +35,16 @@ export async function POST(req: NextRequest) {
         { success: false, message: "Invalid Password" },
         { status: 400 },
       );
+
+    const redirect = ROLE_HOME[user.role] ?? "/";
+
     const response = NextResponse.json(
-      { success: true, message: `Welcome ${user.firstName}` },
+      {
+        success: true,
+        message: `Welcome ${user.firstName}`,
+        role: user.role,
+        redirect,
+      },
       { status: 200 },
     );
     const token = jwt.sign(

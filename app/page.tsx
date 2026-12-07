@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { login, register } from "@/hook/actions";
 import { toast } from "sonner";
 import { Spinner } from "@/components/ui/spinner";
+import { useRouter } from "next/navigation";
 
 type AuthMode = "login" | "register";
 type UserRole = "admin" | "receptionist" | "instructor";
@@ -63,6 +64,7 @@ export default function AuthPage() {
   const [registerForm, setRegisterForm] =
     useState<RegisterForm>(initialRegisterForm);
   const [submitted, setSubmitted] = useState(false);
+  const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{
     success: boolean;
@@ -91,6 +93,7 @@ export default function AuthPage() {
       if (data.success) {
         toast.success(data.message);
         setSubmitted(true);
+        router.replace(data.redirect)
       } else {
         toast.error(data.message);
       }

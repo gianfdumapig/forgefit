@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { INSTRUCTOR_STATUSES } from "@/lib/gym";
 
 const userSchema = new mongoose.Schema(
   {
@@ -66,6 +67,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       trim: true,
       maxlength: 500,
+    },
+    status: {
+      type: String,
+      enum: [...INSTRUCTOR_STATUSES],
+      default: "Available",
     },
 
     shift: {

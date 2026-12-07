@@ -1,0 +1,523 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  Activity,
+  CalendarCheck,
+  CalendarDays,
+  CalendarX,
+  Check,
+  ClipboardCheck,
+  ClipboardList,
+  Dumbbell,
+  IdCard,
+  LayoutDashboard,
+  LogIn,
+  Menu,
+  Moon,
+  QrCode,
+  Search,
+  ShieldCheck,
+  ShieldX,
+  Sun,
+  UserRoundCog,
+  Users,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useTheme } from "next-themes";
+import { useRouter } from "next/navigation";
+import { FLOOR_CAPACITY, INSTRUCTOR_STATUSES } from "@/lib/gym";
+import * as actions from "@/hook/actions";
+import type {
+  AddReceptionistInput,
+  AssignSessionInput,
+  AttendanceRecord,
+  DashboardStats,
+  Instructor,
+  InstructorStatus,
+  Member,
+  Receptionist,
+  SessionRecord,
+  SessionStatus,
+  ShiftLabel,
+} from "@/hook/types";
+
+type NavItem = { id: string; label: string; icon: LucideIcon };
+
+const navigation: NavItem[] = [
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "staff", label: "Staff & Instructors", icon: IdCard },
+  { id: "assign", label: "Instructors & Assign", icon: UserRoundCog },
+  { id: "schedule", label: "Schedule", icon: CalendarDays },
+  { id: "scanner", label: "Barcode Scanner", icon: QrCode },
+  { id: "logs", label: "Attendance Logs", icon: ClipboardCheck },
+];
+
+const membershipColors = ["bg-foreground", "bg-muted-foreground", "bg-secondary-foreground", "bg-destructive"];
+
+function Panel({ children, className = "", delay = 0 }: { children: ReactNode; className?: string; delay?: number }) {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.section
+      initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: reduceMotion ? 0 : 0.36, delay, ease: "easeOut" }}
+      className={`rounded-2xl border border-border bg-card shadow-sm shadow-foreground/5 ${className}`}
+    >
+      {children}
+    </motion.section>
+  );
+}
+
+function StatusBadge({ label }: { label: string }) {
+  const tone =
+    label === "Approved" || label === "Confirmed" || label === "Completed" || label === "Available" || label === "Active"
+      ? "bg-muted text-foreground"
+      : label === "Pending" || label === "Currently Training" || label === "On Break"
+        ? "bg-secondary text-secondary-foreground"
+        : "bg-destructive/10 text-destructive";
+  return <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold ${tone}`}>{label}</span>;
+}
+
+function Sidebar({
+  activeTab,
+  mobileOpen,
+  adminName,
+  onNavigate,
+  onClose,
+}: {
+  activeTab: string;
+  mobileOpen: boolean;
+  adminName: string;
+  onNavigate: (id: string) => void;
+  onClose: () => void;
+}) {
+  const reduceMotion = useReducedMotion();
+  const initials = adminName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "AD";
+  return (
+    <>
+      <AnimatePresence>
+        {mobileOpen && (
+          <motion.button
+            type="button"
+            aria-label="Close navigation menu"
+            onClick={onClose}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.2 }}
+            className="fixed inset-0 z-30 bg-foreground/50 backdrop-blur-[1px] lg:hidden"
+          />
+        )}
+      </AnimatePresence>
+      <motion.aside
+        id="app-sidebar"
+        aria-label="Admin sidebar"
+        initial={false}
+        animate={{ x: mobileOpen ? 0 : -240 }}
+        transition={{ type: "tween", duration: reduceMotion ? 0 : 0.28, ease: "easeOut" }}
+        className="fixed inset-y-0 left-0 z-40 flex h-dvh w-[240px] flex-col border-r border-background/10 bg-foreground text-background shadow-2xl dark:border-border dark:bg-background dark:text-foreground lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:shrink-0 lg:!transform-none lg:shadow-none"
+      >
+        <div className="flex h-[72px] shrink-0 items-center justify-between gap-3 border-b border-background/10 dark:border-border px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-background/10 dark:border-border bg-background/10 dark:bg-accent text-background dark:text-foreground"><Zap className="size-5 fill-current" /></div>
+            <div className="min-w-0 leading-tight">
+              <div className="whitespace-nowrap text-sm font-bold tracking-tight">ForgeFit</div>
+              <div className="mt-1 truncate text-xs text-background/70 dark:text-foreground/70">Admin Portal</div>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close menu" className="inline-flex size-8 items-center justify-center rounded-md text-background/70 dark:text-foreground/70 transition-colors hover:bg-background/10 dark:hover:bg-accent hover:text-background dark:hover:text-foreground lg:hidden"><X className="size-5" /></button>
+        </div>
+        <nav aria-label="Admin navigation" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-3">
+          {navigation.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button key={id} type="button" aria-current={active ? "page" : undefined} onClick={() => onNavigate(id)} className={`flex h-12 w-full items-center gap-3 rounded-lg border px-3 text-left text-[13px] transition-all duration-200 ${active ? "border-background/10 dark:border-border bg-background/10 dark:bg-accent font-medium text-foreground shadow-inner shadow-foreground/10" : "border-transparent text-background/70 dark:text-foreground/70 hover:translate-x-0.5 hover:bg-background/10 dark:hover:bg-accent hover:text-background dark:hover:text-foreground"}`}>
+                <Icon className={`size-[21px] shrink-0 ${active ? "text-background dark:text-foreground" : "text-background/70 dark:text-foreground/70"}`} />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="flex shrink-0 items-center gap-3 border-t border-background/10 dark:border-border p-4">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-background/10 dark:border-border bg-background/10 dark:bg-accent text-xs font-semibold text-background dark:text-foreground">{initials}</div>
+          <div className="min-w-0 leading-tight"><div className="truncate text-[13px] font-medium text-background dark:text-foreground">{adminName}</div><div className="mt-1 text-xs text-background/70 dark:text-foreground/70">Admin</div></div>
+        </div>
+      </motion.aside>
+    </>
+  );
+}
+
+function MetricCard({ label, value, icon: Icon, tone, index }: { label: string; value: string; icon: LucideIcon; tone: string; index: number }) {
+  return (
+    <Panel delay={Math.min(index * 0.035, 0.24)} className="min-h-[98px] p-4 sm:px-4 sm:py-4">
+      <div className="flex items-start justify-between gap-2"><p className="text-[13px] leading-5 text-muted-foreground">{label}</p><Icon className={`mt-0.5 size-5 shrink-0 ${tone}`} strokeWidth={2.2} /></div>
+      <p className="mt-2 text-[25px] font-bold leading-none tracking-tight tabular-nums sm:text-[26px]">{value}</p>
+    </Panel>
+  );
+}
+
+function DashboardOverview({
+  sessions,
+  attendance,
+  stats,
+  onSessionStatus,
+}: {
+  sessions: SessionRecord[];
+  attendance: AttendanceRecord[];
+  stats: DashboardStats;
+  onSessionStatus: (session: SessionRecord, status: SessionStatus) => void;
+}) {
+  const [scanSearchOpen, setScanSearchOpen] = useState(false);
+  const [scanSearch, setScanSearch] = useState("");
+  const reduceMotion = useReducedMotion();
+  const todaySessions = sessions.filter((session) => session.date === stats.today).slice(0, 5);
+  const filteredAttendance = attendance.filter((row) => `${row.memberName} ${row.memberId} ${row.result}`.toLowerCase().includes(scanSearch.toLowerCase()));
+  const metrics = [
+    { label: "Total members", value: stats.totalMembers.toLocaleString("en-US"), icon: Users, tone: "text-foreground" },
+    { label: "Active", value: stats.activeMembers.toLocaleString("en-US"), icon: ShieldCheck, tone: "text-foreground" },
+    { label: "Expired", value: stats.expiredMembers.toLocaleString("en-US"), icon: CalendarX, tone: "text-destructive" },
+    { label: "On the floor", value: `${stats.onFloor} / ${FLOOR_CAPACITY}`, icon: Dumbbell, tone: "text-foreground" },
+    { label: "Check-ins today", value: stats.checkInsToday.toLocaleString("en-US"), icon: LogIn, tone: "text-foreground" },
+    { label: "Denied scans", value: stats.deniedScans.toLocaleString("en-US"), icon: ShieldX, tone: "text-destructive" },
+    { label: "Instructors", value: String(stats.instructorsCount), icon: Activity, tone: "text-foreground" },
+    { label: "Sessions today", value: String(stats.sessionsToday), icon: CalendarCheck, tone: "text-foreground" },
+  ];
+
+  return (
+    <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <section aria-label="Membership and attendance overview" className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        {metrics.map((metric, index) => <MetricCard key={metric.label} {...metric} index={index} />)}
+      </section>
+
+      <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
+        <Panel className="p-4 sm:p-5">
+          <div className="mb-5 flex items-center justify-between gap-3"><h2 className="text-base font-bold tracking-tight">Membership distribution</h2><span className="whitespace-nowrap text-xs text-muted-foreground">{stats.totalMembers.toLocaleString("en-US")} total</span></div>
+          <div className="space-y-4">
+            {stats.distribution.map((item, index) => <div key={item.label}><div className="mb-1.5 flex items-center justify-between gap-3 text-sm"><span className="min-w-0 truncate">{item.label}</span><span className="font-medium tabular-nums">{item.percent}%</span></div><div className="h-2.5 overflow-hidden rounded-full bg-muted"><motion.div initial={{ scaleX: reduceMotion ? 1 : 0 }} animate={{ scaleX: 1 }} transition={{ duration: reduceMotion ? 0 : 0.75, delay: reduceMotion ? 0 : 0.12, ease: "easeOut" }} className={`h-full origin-left rounded-full ${membershipColors[index]}`} style={{ width: `${item.percent}%` }} /></div></div>)}
+          </div>
+        </Panel>
+
+        <Panel className="p-4 sm:p-5">
+          <div className="mb-2 flex items-center justify-between gap-3"><h2 className="text-base font-bold tracking-tight">Today&apos;s sessions</h2><span className="whitespace-nowrap text-xs text-muted-foreground">{stats.todayLabel}</span></div>
+          <div className="divide-y divide-border">
+            {todaySessions.map((session) => <div key={session.id} className="flex flex-col gap-3 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0"><p className="truncate text-sm font-semibold">{session.activity} — {session.memberName}</p><p className="mt-0.5 text-xs text-muted-foreground">{session.time} · Coach {session.instructorName}</p></div>
+              <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto"><StatusBadge label={session.status} />
+                {session.status === "Pending" && <button type="button" onClick={() => onSessionStatus(session, "Confirmed")} className="h-7 rounded-md border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-all hover:bg-foreground/90 active:scale-95">Accept</button>}
+                {session.status === "Confirmed" && <button type="button" onClick={() => onSessionStatus(session, "Completed")} className="h-7 rounded-md border border-input bg-background px-3 text-xs font-medium transition-all hover:bg-accent active:scale-95">Complete</button>}
+              </div>
+            </div>)}
+            {!todaySessions.length && <p className="py-8 text-center text-sm text-muted-foreground">No sessions scheduled today.</p>}
+          </div>
+        </Panel>
+      </div>
+
+      <Panel className="overflow-hidden p-4 sm:p-5">
+        <div className="mb-4 flex min-h-8 items-center justify-between gap-3">
+          <div className="flex items-center gap-2"><ClipboardList className="size-4 text-muted-foreground sm:hidden" /><h2 className="text-base font-bold tracking-tight">Recent scans</h2></div>
+          <div className="flex items-center gap-2">
+            {scanSearchOpen && <input autoFocus value={scanSearch} onChange={(event) => setScanSearch(event.target.value)} placeholder="Filter scans" aria-label="Filter recent scans" className="h-8 w-32 rounded-md border border-input bg-background px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-44" />}
+            <button type="button" onClick={() => { setScanSearchOpen((open) => !open); setScanSearch(""); }} aria-label={scanSearchOpen ? "Close scan search" : "Search scans"} className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">{scanSearchOpen ? <X className="size-4" /> : <Search className="size-4" />}</button>
+            <span className="hidden text-xs text-muted-foreground sm:inline">Live gate feed</span>
+          </div>
+        </div>
+        <AttendanceTable rows={filteredAttendance.slice(0, 6)} emptyMessage="No scans match that search." />
+      </Panel>
+    </main>
+  );
+}
+
+function AttendanceTable({ rows, emptyMessage = "No attendance records found." }: { rows: AttendanceRecord[]; emptyMessage?: string }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[650px] border-collapse text-left text-sm">
+        <thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Member</th><th className="px-3 py-3 font-medium">ID</th><th className="px-3 py-3 font-medium">In</th><th className="px-3 py-3 font-medium">Out</th><th className="px-3 py-3 font-medium">Result</th></tr></thead>
+        <tbody>
+          {rows.length ? rows.map((row) => <tr key={row.id} className="border-b border-border transition-colors last:border-0 hover:bg-muted/40"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{row.memberName}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{row.memberId}</td><td className="whitespace-nowrap px-3 py-3.5 tabular-nums">{row.checkIn}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{row.checkOut === "On floor" ? "—" : row.checkOut}</td><td className="px-3 py-3.5"><StatusBadge label={row.result} /></td></tr>) : <tr><td colSpan={5} className="px-3 py-8 text-center text-sm text-muted-foreground">{emptyMessage}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StaffPage({ receptionists, instructors, onAddReceptionist }: { receptionists: Receptionist[]; instructors: Instructor[]; onAddReceptionist: (input: AddReceptionistInput) => Promise<boolean> }) {
+  const blank = { name: "", email: "", phone: "", password: "", shift: "Morning" as ShiftLabel };
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  const set = <K extends keyof typeof blank>(key: K, value: (typeof blank)[K]) => setForm((current) => ({ ...current, [key]: value }));
+  const fieldClass = "h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    const ok = await onAddReceptionist({ ...form, name: form.name.trim() });
+    if (ok) setForm(blank);
+    setSaving(false);
+  }
+
+  return (
+    <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Add receptionist</h2><p className="mt-1 text-sm text-muted-foreground">Create a front-desk staff account.</p></div>
+        <form onSubmit={submit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-3">
+          <label className="grid gap-1.5 text-sm font-medium">Full name<input type="text" required value={form.name} onChange={(event) => set("name", event.target.value)} placeholder="e.g. Bianca Navarro" className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Email<input type="email" required value={form.email} onChange={(event) => set("email", event.target.value)} placeholder="bianca@forgefit.com" className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Phone<input type="tel" required value={form.phone} onChange={(event) => set("phone", event.target.value)} placeholder="09123456789" className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Temporary password<input type="password" required minLength={8} value={form.password} onChange={(event) => set("password", event.target.value)} placeholder="At least 8 characters" className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Shift<select value={form.shift} onChange={(event) => set("shift", event.target.value as ShiftLabel)} className={fieldClass}><option>Morning</option><option>Afternoon</option><option>Evening</option></select></label>
+          <button type="submit" disabled={saving} className="inline-flex h-10 items-center justify-center rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:opacity-50">{saving ? "Adding..." : "Add receptionist"}</button>
+        </form>
+      </Panel>
+
+      <section className="grid items-stretch gap-4 xl:grid-cols-2">
+        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Receptionists</h2><span className="text-xs text-muted-foreground">{receptionists.length} staff</span></div><div className="overflow-x-auto"><table className="w-full min-w-[420px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Name</th><th className="px-3 py-3 font-medium">Shift</th><th className="px-3 py-3 font-medium">Status</th></tr></thead><tbody>{receptionists.map((rec) => <tr key={rec.id} className="border-b border-border last:border-0"><td className="px-3 py-3.5 font-medium">{rec.name}</td><td className="px-3 py-3.5 text-muted-foreground">{rec.shift}</td><td className="px-3 py-3.5"><StatusBadge label={rec.status} /></td></tr>)}</tbody></table></div></Panel>
+        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Instructors</h2><span className="text-xs text-muted-foreground">{instructors.length} shown</span></div><div className="overflow-x-auto"><table className="w-full min-w-[540px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Instructor</th><th className="px-3 py-3 font-medium">Specialties</th><th className="px-3 py-3 font-medium">Status</th></tr></thead><tbody>{instructors.map((inst) => <tr key={inst.id} className="border-b border-border last:border-0"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{inst.name}</td><td className="px-3 py-3.5 text-muted-foreground">{inst.specialties}</td><td className="px-3 py-3.5"><StatusBadge label={inst.status} /></td></tr>)}</tbody></table></div></Panel>
+      </section>
+      <p className="text-sm text-muted-foreground">Members are customers. Receptionists register and manage them.</p>
+    </main>
+  );
+}
+
+function AssignPage({ instructors, members, sessions, today, onInstructorStatus, onAssign }: { instructors: Instructor[]; members: Member[]; sessions: SessionRecord[]; today: string; onInstructorStatus: (id: string, status: InstructorStatus) => void; onAssign: (assignment: AssignSessionInput) => void }) {
+  const [memberId, setMemberId] = useState(members[0]?.id ?? "");
+  const [activity, setActivity] = useState("Yoga & Mobility");
+  const [date, setDate] = useState(today);
+  const [time, setTime] = useState("10:00 AM");
+  const [instructorName, setInstructorName] = useState(instructors[0]?.name ?? "");
+  const available = (instructor: Instructor) => instructor.status !== "Unavailable" && instructor.status !== "Off Duty" && !sessions.some((session) => session.instructorName === instructor.name && session.date === date && session.time === time && session.status !== "Declined");
+  const selectedInstructor = instructors.find((item) => item.name === instructorName);
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const member = members.find((item) => item.id === memberId);
+    if (!member || !selectedInstructor || !available(selectedInstructor)) return;
+    onAssign({ memberId: member.id, activity, date, time, instructorId: selectedInstructor.id });
+  }
+  return (
+    <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <section aria-label="Instructor roster" className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {instructors.map((inst, index) => <Panel key={inst.id} delay={Math.min(index * 0.035, 0.24)} className="flex h-full flex-col gap-3 p-4"><header><h2 className="text-sm font-bold">{inst.name}</h2><p className="mt-1 text-xs text-muted-foreground">{inst.specialties}</p></header><label className="grid gap-1.5 text-xs font-medium">Status<select aria-label={`${inst.name} status`} value={inst.status} onChange={(event) => onInstructorStatus(inst.id, event.target.value as InstructorStatus)} className="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">{INSTRUCTOR_STATUSES.map((status) => <option key={status}>{status}</option>)}</select></label><div className="mt-auto border-t border-border pt-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">{inst.assignedMembersCount} assigned members</p><p className="mt-1">Open: {inst.openSlots.join(", ") || "No open slots"}</p></div></Panel>)}
+        {!instructors.length && <p className="text-sm text-muted-foreground">No instructors yet. Register users with the instructor role to see them here.</p>}
+      </section>
+      <Panel className="p-4 sm:p-5"><h2 className="mb-1 text-base font-bold tracking-tight">Find and assign an available instructor</h2><p className="mb-5 text-sm text-muted-foreground">Choose a member, activity, time and instructor.</p>
+        <form onSubmit={submit} className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <label className="grid gap-1.5 text-sm font-medium">Member<select required value={memberId} onChange={(event) => setMemberId(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{members.map((member) => <option key={member.id} value={member.id}>{member.name} ({member.id})</option>)}</select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Activity<select value={activity} onChange={(event) => setActivity(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>Yoga & Mobility</option><option>Strength Training</option><option>Cardio HIIT</option><option>Zumba Rhythm</option></select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Time<select value={time} onChange={(event) => setTime(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>8:00 AM</option><option>10:00 AM</option><option>4:00 PM</option><option>6:00 PM</option></select></label>
+          <label className="grid gap-1.5 text-sm font-medium md:col-span-2">Available instructor<select value={instructorName} onChange={(event) => setInstructorName(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{instructors.map((inst) => <option key={inst.id} value={inst.name} disabled={!available(inst)}>{inst.name} — {available(inst) ? "Available" : "Booked or unavailable"}</option>)}</select></label>
+          <div className="md:col-span-2 xl:col-span-3"><button type="submit" disabled={!selectedInstructor || !available(selectedInstructor)} className="inline-flex h-10 items-center justify-center rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50">Assign instructor and confirm</button></div>
+        </form>
+      </Panel>
+    </main>
+  );
+}
+
+function SchedulePage({ sessions, instructors, onStatus }: { sessions: SessionRecord[]; instructors: Instructor[]; onStatus: (id: string, status: SessionStatus) => void }) {
+  const [statusFilter, setStatusFilter] = useState<"All" | SessionStatus>("All");
+  const [instructorFilter, setInstructorFilter] = useState("All");
+  const filtered = sessions.filter((session) => (statusFilter === "All" || session.status === statusFilter) && (instructorFilter === "All" || session.instructorName === instructorFilter));
+  return (
+    <main className="mx-auto max-w-[1600px] p-4 sm:p-6"><Panel className="flex flex-col gap-4 p-4 sm:p-5">
+      <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-base font-bold tracking-tight">Session schedule</h2><p className="mt-1 text-sm text-muted-foreground">{filtered.length} sessions matching filters</p></div>
+        <div className="flex flex-wrap items-center gap-2"><div className="inline-flex rounded-lg border border-border bg-muted p-1">{(["All", "Confirmed", "Pending", "Completed", "Declined"] as const).map((tab) => <button key={tab} type="button" onClick={() => setStatusFilter(tab)} className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${statusFilter === tab ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{tab}</button>)}</div><select aria-label="Filter by instructor" value={instructorFilter} onChange={(event) => setInstructorFilter(event.target.value)} className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option value="All">All instructors</option>{instructors.map((instructor) => <option key={instructor.id}>{instructor.name}</option>)}</select></div>
+      </header>
+      <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Activity</th><th className="px-3 py-3 font-medium">Member</th><th className="px-3 py-3 font-medium">Instructor</th><th className="px-3 py-3 font-medium">Date &amp; time</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>
+        {filtered.length ? filtered.map((session) => <tr key={session.id} className="border-b border-border last:border-0 hover:bg-muted/30"><td className="whitespace-nowrap px-3 py-3.5 font-semibold">{session.activity}</td><td className="whitespace-nowrap px-3 py-3.5">{session.memberName}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{session.instructorName}</td><td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-muted-foreground">{session.date} · {session.time}</td><td className="px-3 py-3.5"><StatusBadge label={session.status} /></td><td className="px-3 py-3.5 text-right"><div className="inline-flex items-center gap-2">{session.status === "Pending" && <><button type="button" onClick={() => onStatus(session.id, "Confirmed")} className="h-7 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:bg-foreground/90">Accept</button><button type="button" onClick={() => onStatus(session.id, "Declined")} className="h-7 rounded-md border border-input px-2.5 text-xs font-medium hover:bg-accent">Decline</button></>}{session.status === "Confirmed" && <button type="button" onClick={() => onStatus(session.id, "Completed")} className="h-7 rounded-md border border-input px-2.5 text-xs font-medium hover:bg-accent">Complete</button>}</div></td></tr>) : <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">No sessions match those filters.</td></tr>}
+      </tbody></table></div>
+    </Panel></main>
+  );
+}
+
+function ScannerPage({ members, attendance, onScan }: { members: Member[]; attendance: AttendanceRecord[]; onScan: (value: string) => Promise<{ approved: boolean; message: string }> }) {
+  const [identifier, setIdentifier] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<{ approved: boolean; message: string } | null>(null);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!identifier.trim() || busy) return;
+    setBusy(true);
+    setLast(await onScan(identifier.trim()));
+    setIdentifier("");
+    setBusy(false);
+  }
+  return (
+    <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <Panel className="mx-auto max-w-2xl p-5 sm:p-8"><div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-foreground/10 text-foreground"><QrCode className="size-8" /></div><div className="mt-4 text-center"><h2 className="text-xl font-bold tracking-tight">Member barcode scanner</h2><p className="mt-2 text-sm text-muted-foreground">Scan a barcode or enter a member name or ID. Scanning again checks the member out.</p></div>
+        <form onSubmit={submit} className="mt-6 grid gap-3 sm:grid-cols-[1fr_auto]"><input autoFocus value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="Enter member ID or name" aria-label="Member ID or name" className="h-11 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /><button type="submit" disabled={busy} className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:opacity-50"><QrCode className="size-4" />{busy ? "Scanning..." : "Scan member"}</button></form>
+        {last && <div role="status" className={`mt-4 flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold ${last.approved ? "bg-muted text-foreground" : "bg-destructive/10 text-destructive"}`}>{last.approved ? <Check className="size-4" /> : <ShieldX className="size-4" />}{last.message}</div>}
+        <div className="mt-5 border-t border-border pt-4 text-xs text-muted-foreground">{members.length} registered members.</div>
+      </Panel>
+      <Panel className="p-4 sm:p-5"><div className="mb-4 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Latest gate activity</h2><span className="text-xs text-muted-foreground">{attendance.length} records</span></div><AttendanceTable rows={attendance.slice(0, 6)} /></Panel>
+    </main>
+  );
+}
+
+function AttendanceLogsPage({ attendance }: { attendance: AttendanceRecord[] }) {
+  const [query, setQuery] = useState("");
+  const [resultFilter, setResultFilter] = useState<"All" | "Approved" | "Denied">("All");
+  const filtered = attendance.filter((row) => (resultFilter === "All" || row.result === resultFilter) && `${row.memberName} ${row.memberId}`.toLowerCase().includes(query.toLowerCase()));
+  return (
+    <main className="mx-auto max-w-[1600px] p-4 sm:p-6"><Panel className="p-4 sm:p-5"><header className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-base font-bold tracking-tight">Attendance logs</h2><p className="mt-1 text-sm text-muted-foreground">Review member entry results from the gate scanner.</p></div><div className="flex flex-col gap-2 sm:flex-row"><label className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search member or ID" aria-label="Search attendance logs" className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-56" /></label><select value={resultFilter} onChange={(event) => setResultFilter(event.target.value as "All" | "Approved" | "Denied")} aria-label="Filter result" className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>All</option><option>Approved</option><option>Denied</option></select></div></header><p className="mb-3 text-xs text-muted-foreground">Showing {filtered.length} of {attendance.length} records</p><AttendanceTable rows={filtered} /></Panel></main>
+  );
+}
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const { resolvedTheme, setTheme } = useTheme();
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [receptionists, setReceptionists] = useState<Receptionist[]>([]);
+  const [instructors, setInstructors] = useState<Instructor[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [toastMessage, setToastMessage] = useState("");
+  const reduceMotion = useReducedMotion();
+
+  const loadAll = useCallback(async () => {
+    const [s, st, m, se, at] = await Promise.all([
+      actions.getStats(),
+      actions.getStaff(),
+      actions.getMembers(),
+      actions.getSessions(),
+      actions.getAttendance(),
+    ]);
+
+    if (!s.success && s.message === "Unauthorized") {
+      router.replace("/");
+      return;
+    }
+
+    if (s.success) setStats(s.stats);
+    if (st.success) {
+      setReceptionists(st.receptionists);
+      setInstructors(st.instructors);
+    }
+    if (m.success) setMembers(m.members);
+    if (se.success) setSessions(se.sessions);
+    if (at.success) setAttendance(at.attendance);
+
+    const failed = [s, st, m, se, at].find((result) => !result.success);
+    if (failed) setToastMessage(failed.message);
+    setLoading(false);
+  }, [router]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timeout = window.setTimeout(() => setToastMessage(""), 2600);
+    return () => window.clearTimeout(timeout);
+  }, [toastMessage]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileNavOpen(false); };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileNavOpen]);
+
+  const pageTitle = navigation.find((item) => item.id === activeTab)?.label ?? "Dashboard";
+  function navigateTo(id: string) { setActiveTab(id); setMobileNavOpen(false); }
+
+  // Run an action, toast the server's message, then reload fresh data
+  async function run(action: Promise<{ success: boolean; message: string }>) {
+    const result = await action;
+    setToastMessage(result.message);
+    if (result.success) await loadAll();
+    return result.success;
+  }
+
+  const updateSessionStatus = (id: string, status: SessionStatus) => run(actions.setSessionStatus(id, status));
+  const addReceptionist = (input: AddReceptionistInput) => run(actions.addReceptionist(input));
+  const updateInstructorStatus = (id: string, status: InstructorStatus) => run(actions.setInstructorStatus(id, status));
+  const assignSession = (input: AssignSessionInput) => run(actions.assignSession(input));
+
+  async function scanMember(value: string) {
+    const result = await actions.scanMember(value);
+    setToastMessage(result.message);
+    if (!result.success) return { approved: false, message: result.message };
+    await loadAll();
+    return { approved: result.approved, message: result.message };
+  }
+
+  async function signOut() {
+    await actions.logout();
+    router.replace("/");
+  }
+
+  const body = loading || !stats ? (
+    <main className="p-6 text-sm text-muted-foreground">{loading ? "Loading dashboard…" : "Couldn't load data. Please sign in again."}</main>
+  ) : activeTab === "dashboard" ? (
+    <DashboardOverview
+      sessions={sessions}
+      attendance={attendance}
+      stats={stats}
+      onSessionStatus={(session, status) => updateSessionStatus(session.id, status)}
+    />
+  ) : activeTab === "staff" ? (
+    <StaffPage receptionists={receptionists} instructors={instructors} onAddReceptionist={addReceptionist} />
+  ) : activeTab === "assign" ? (
+    <AssignPage instructors={instructors} members={members} sessions={sessions} today={stats.today} onInstructorStatus={updateInstructorStatus} onAssign={assignSession} />
+  ) : activeTab === "schedule" ? (
+    <SchedulePage sessions={sessions} instructors={instructors} onStatus={updateSessionStatus} />
+  ) : activeTab === "scanner" ? (
+    <ScannerPage members={members} attendance={attendance} onScan={scanMember} />
+  ) : (
+    <AttendanceLogsPage attendance={attendance} />
+  );
+
+  return (
+    <div className={resolvedTheme === "dark" ? "dark" : ""}>
+      <div className="min-h-screen bg-background text-foreground transition-colors duration-300">
+        <div className="flex min-h-screen">
+          <Sidebar activeTab={activeTab} mobileOpen={mobileNavOpen} adminName={stats?.adminName ?? "Admin"} onNavigate={navigateTo} onClose={() => setMobileNavOpen(false)} />
+          <div className="min-w-0 flex-1">
+            <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85">
+              <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6">
+                <div className="flex min-w-0 items-center gap-3"><button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation menu" aria-expanded={mobileNavOpen} aria-controls="app-sidebar" className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent lg:hidden"><Menu className="size-5" /></button><h1 className="truncate text-lg font-bold tracking-tight">{pageTitle}</h1></div>
+                <div className="flex shrink-0 items-center gap-2 sm:gap-3"><button type="button" onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")} aria-label={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"} className="inline-flex size-9 items-center justify-center rounded-md border border-input bg-background transition-colors hover:bg-accent">{resolvedTheme === "dark" ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}</button><button type="button" onClick={signOut} className="h-9 whitespace-nowrap rounded-md border border-input bg-background px-3 text-sm font-medium transition-colors hover:bg-accent sm:px-4">Sign out</button></div>
+              </div>
+            </header>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeTab}
+                initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reduceMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut" }}
+              >
+                {body}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </div>
+        <AnimatePresence>
+          {toastMessage && (
+            <motion.div
+              key="toast"
+              role="status"
+              aria-live="polite"
+              initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduceMotion ? undefined : { opacity: 0, y: 8, scale: 0.98 }}
+              transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut" }}
+              className="fixed bottom-4 left-4 right-4 z-50 mx-auto flex max-w-sm items-center gap-2.5 rounded-lg border border-border bg-foreground px-4 py-3 text-sm text-background shadow-xl dark:bg-background dark:text-foreground sm:bottom-5 sm:left-auto sm:right-5"
+            >
+              <Check className="size-4 shrink-0 text-background dark:text-foreground" />
+              <span>{toastMessage}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
