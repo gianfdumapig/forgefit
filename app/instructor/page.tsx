@@ -45,14 +45,13 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: LucideIcon }[] = [
   { id: 'idcard', label: 'ID Card', icon: IdCard },
 ];
 
-/* ---------- date + stats helpers (dates are "YYYY-MM-DD" strings, math is done in UTC) ---------- */
 const SLOT_ORDER: readonly string[] = TIME_SLOTS;
 const slotIndex = (time: string) => SLOT_ORDER.indexOf(time);
 const byWhen = (a: { date: string; time: string }, b: { date: string; time: string }) =>
   a.date === b.date ? slotIndex(a.time) - slotIndex(b.time) : a.date < b.date ? -1 : 1;
 
 const pad = (n: number) => String(n).padStart(2, '0');
-const toYmd = (year: number, month: number, day: number) => `${year}-${pad(month + 1)}-${pad(day)}`; // month is 0-based
+const toYmd = (year: number, month: number, day: number) => `${year}-${pad(month + 1)}-${pad(day)}`;
 const fmtDay = (date: string, options: Intl.DateTimeFormatOptions) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { ...options, timeZone: 'UTC' });
 const whenLabel = (date: string, time: string, today: string) =>
@@ -72,7 +71,6 @@ function summarize(sessions: InstructorSession[], today: string) {
 }
 
 function streaks(days: Set<string>, today: string) {
-  // The current streak stays alive until a full day passes with no completed session
   let current = 0;
   let cursor = days.has(today) ? today : addDays(today, -1);
   while (days.has(cursor)) {
@@ -90,7 +88,6 @@ function streaks(days: Set<string>, today: string) {
   return { current, best };
 }
 
-/* ---------- panels ---------- */
 function StatCard({ label, value }: { label: string; value: string }) {
   return <article className="flex flex-col gap-1 rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-4"><span className="text-[13px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{label}</span><p className="font-headline text-[28px] lg:text-[34px] font-bold tabular-nums">{value}</p></article>;
 }
@@ -163,7 +160,6 @@ function CalendarTrackerPanel({
     ? Math.round((selectedMember.sessionsCompleted / selectedMember.sessionsTotal) * 100)
     : 0;
 
-  // Yearly grid: 53 week-columns starting on the Sunday on or before Jan 1
   const yearStart = Date.UTC(year, 0, 1);
   const gridStart = yearStart - new Date(yearStart).getUTCDay() * 86400000;
   const yearlyCells = Array.from({ length: 53 * 7 }, (_, index) => {
@@ -326,7 +322,6 @@ function IdCardPanel({ profile, stats }: { profile: InstructorProfile; stats: { 
   );
 }
 
-/* ---------- page ---------- */
 export default function InstructorDashboardPage() {
   const router = useRouter();
   const [darkMode, setDarkMode] = useState(false);
@@ -337,6 +332,7 @@ export default function InstructorDashboardPage() {
   const [members, setMembers] = useState<AssignedMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
+  const [today, setToday] = useState('');
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -363,13 +359,15 @@ export default function InstructorDashboardPage() {
   );
 
   useEffect(() => {
+    setToday(todayStr());
     loadAll();
   }, [loadAll]);
 
-  // New booking requests from admin show up without a manual refresh
   useEffect(() => {
     const interval = window.setInterval(() => {
-      if (!document.hidden) loadAll(true);
+      if (document.hidden) return;
+      setToday(todayStr());
+      loadAll(true);
     }, 30000);
     return () => window.clearInterval(interval);
   }, [loadAll]);
@@ -391,7 +389,6 @@ export default function InstructorDashboardPage() {
     setMobileNavOpen(false);
   };
 
-  // Run an action, toast the server's message, then reload fresh data
   const run = async (action: Promise<{ success: boolean; message: string }>) => {
     const result = await action;
     setToast(result.message);
@@ -419,7 +416,6 @@ export default function InstructorDashboardPage() {
     router.replace('/');
   };
 
-  const today = todayStr();
   const requests = sessions.filter((s) => s.status === 'Pending').sort(byWhen);
   const activeSessions = sessions.filter((s) => s.status === 'Confirmed').sort(byWhen);
   const todayCount = sessions.filter((s) => s.date === today && (s.status === 'Confirmed' || s.status === 'Completed')).length;
@@ -430,7 +426,6 @@ export default function InstructorDashboardPage() {
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row">
-      {/* Persistent Dark Charcoal Left Sidebar */}
       <aside
         id="app-sidebar"
         className={`${
@@ -486,7 +481,6 @@ export default function InstructorDashboardPage() {
         </div>
       </aside>
 
-      {/* Main Area */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 h-16 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-4 lg:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -523,11 +517,10 @@ export default function InstructorDashboardPage() {
         </header>
 
         <main className="flex-1 p-4 lg:p-6 flex flex-col gap-6">
-          {loading || !profile ? (
+          {loading || !profile || !today ? (
             loadingBody
           ) : activeTab === 'sessions' ? (
             <>
-          {/* 4 KPI Cards */}
           <section
             aria-label="Instructor summary"
             className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
@@ -588,7 +581,6 @@ export default function InstructorDashboardPage() {
             </article>
           </section>
 
-          {/* Booking Requests & My Sessions */}
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <article className="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-md p-4 flex flex-col gap-4 h-full">
               <h2 className="font-headline text-[20px] leading-[26px] tracking-[-0.15px] font-bold text-light-on-surface dark:text-dark-on-surface">
