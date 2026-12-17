@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
   Activity,
   CalendarCheck,
   CalendarDays,
   CalendarX,
+  Camera,
+  CameraOff,
   Check,
   ClipboardCheck,
   ClipboardList,
+  Download,
   Dumbbell,
   IdCard,
   LayoutDashboard,
@@ -29,6 +32,8 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
+import QRCode from "qrcode";
+import jsQR from "jsqr";
 import { FLOOR_CAPACITY, INSTRUCTOR_STATUSES, PLAN_LABELS } from "@/lib/gym";
 import * as actions from "@/hook/actions";
 import type {
@@ -93,6 +98,151 @@ function StatusBadge({ label }: { label: string }) {
         ? "bg-secondary text-secondary-foreground"
         : "bg-destructive/10 text-destructive";
   return <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold ${tone}`}>{label}</span>;
+}
+
+/* ---------- QR (drawn on canvas; encodes only the member ID) ---------- */
+function QrCanvas({ value, size = 240, canvasRef }: { value: string; size?: number; canvasRef: RefObject<HTMLCanvasElement | null> }) {
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    QRCode.toCanvas(canvasRef.current, value, {
+      width: size,
+      margin: 2,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    }).catch(() => {});
+  }, [value, size, canvasRef]);
+  return <canvas ref={canvasRef} width={size} height={size} className="rounded-lg border border-border bg-white" aria-label={`QR code for ${value}`} />;
+}
+
+function downloadQr(canvas: HTMLCanvasElement | null, memberId: string) {
+  if (!canvas) return;
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${memberId}-qr.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, "image/png");
+}
+
+function QrModal({ member, onClose }: { member: { id: string; name: string }; onClose: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`QR code for ${member.name}`}
+        onClick={(e) => e.stopPropagation()}
+        className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
+      >
+        <div className="text-center">
+          <h2 className="text-base font-bold tracking-tight">{member.name}</h2>
+          <p className="mt-1 font-mono text-xs text-muted-foreground">{member.id}</p>
+        </div>
+        <QrCanvas value={member.id} canvasRef={canvasRef} />
+        <p className="text-center text-xs text-muted-foreground">This QR only contains the member ID. Scan it at the gate.</p>
+        <div className="flex w-full gap-2">
+          <button type="button" onClick={() => downloadQr(canvasRef.current, member.id)} className={`${primaryButton} flex-1 gap-2`}>
+            <Download className="size-4" /> Download
+          </button>
+          <button type="button" onClick={onClose} className="inline-flex h-10 flex-1 items-center justify-center rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- camera scanner (jsQR on video frames, keeps running with a cooldown) ---------- */
+function CameraScanner({ onDetect }: { onDetect: (text: string) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const onDetectRef = useRef(onDetect);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    onDetectRef.current = onDetect;
+  }, [onDetect]);
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let raf = 0;
+    let stopped = false;
+    let last = { text: "", at: 0 };
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const tick = () => {
+      const v = videoRef.current;
+      if (stopped || !v || !ctx) return;
+      if (v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth) {
+        canvas.width = v.videoWidth;
+        canvas.height = v.videoHeight;
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+        const text = code?.data?.trim();
+        if (text) {
+          const now = Date.now();
+          if (text !== last.text || now - last.at > 4000) {
+            last = { text, at: now };
+            onDetectRef.current(text);
+          } else {
+            last.at = now;
+          }
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+
+    (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError("Camera is not available. Use HTTPS or localhost.");
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const v = videoRef.current;
+        if (!v) return;
+        v.srcObject = stream;
+        await v.play();
+        raf = requestAnimationFrame(tick);
+      } catch {
+        setError("Could not access the camera. Check browser permissions.");
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  if (error) return <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>;
+
+  return (
+    <div className="relative overflow-hidden rounded-xl border border-border bg-black">
+      <video ref={videoRef} playsInline muted className="aspect-video w-full object-cover" />
+      <div className="pointer-events-none absolute inset-0 m-auto size-44 rounded-xl border-2 border-white/70" />
+    </div>
+  );
 }
 
 function Sidebar({
@@ -275,20 +425,36 @@ function MembersPage({
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"All" | "Active" | "Expired">("All");
+  const [qrMember, setQrMember] = useState<Member | null>(null);
+  const [awaitingQr, setAwaitingQr] = useState(false);
+  const knownIds = useRef<Set<string>>(new Set());
   const filtered = members.filter((member) => (filter === "All" || member.status === filter) && `${member.name} ${member.id}`.toLowerCase().includes(query.toLowerCase()));
+
+  useEffect(() => {
+    if (!awaitingQr) return;
+    const created = members.find((member) => !knownIds.current.has(member.id));
+    if (created) {
+      setQrMember(created);
+      setAwaitingQr(false);
+    }
+  }, [members, awaitingQr]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
     setSaving(true);
+    knownIds.current = new Set(members.map((member) => member.id));
     const ok = await onAdd({ ...form, name: form.name.trim() });
-    if (ok) setForm(blank);
+    if (ok) {
+      setForm(blank);
+      setAwaitingQr(true);
+    }
     setSaving(false);
   }
 
   return (
     <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
-      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Register member</h2><p className="mt-1 text-sm text-muted-foreground">A member ID like FF-2026-0001 is generated automatically.</p></div>
+      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Register member</h2><p className="mt-1 text-sm text-muted-foreground">A member ID like FF-2026-0001 is generated automatically, and a QR code is issued with it.</p></div>
         <form onSubmit={submit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
           <label className="grid gap-1.5 text-sm font-medium">Full name<input type="text" required value={form.name} onChange={(event) => setForm((c) => ({ ...c, name: event.target.value }))} placeholder="e.g. Elena Rostova" className={fieldClass} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Plan<select value={form.plan} onChange={(event) => setForm((c) => ({ ...c, plan: event.target.value as MemberPlan }))} className={fieldClass}>{(Object.keys(PLAN_LABELS) as MemberPlan[]).map((plan) => <option key={plan} value={plan}>{PLAN_LABELS[plan]}</option>)}</select></label>
@@ -305,10 +471,11 @@ function MembersPage({
             <select value={filter} onChange={(event) => setFilter(event.target.value as "All" | "Active" | "Expired")} aria-label="Filter status" className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>All</option><option>Active</option><option>Expired</option></select>
           </div>
         </header>
-        <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Member</th><th className="px-3 py-3 font-medium">ID</th><th className="px-3 py-3 font-medium">Plan</th><th className="px-3 py-3 font-medium">Expires</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>
-          {filtered.length ? filtered.map((member) => <tr key={member.id} className="border-b border-border last:border-0 hover:bg-muted/30"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{member.name}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{member.id}</td><td className="whitespace-nowrap px-3 py-3.5">{PLAN_LABELS[member.plan]}</td><td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-muted-foreground">{member.expiresAt}</td><td className="px-3 py-3.5"><StatusBadge label={member.status} /></td><td className="px-3 py-3.5 text-right"><div className="inline-flex items-center gap-2"><button type="button" onClick={() => onRenew(member.id, 1)} className={smallButton}>Renew +1 mo</button><button type="button" onClick={() => onRenew(member.id, 12)} className={smallButton}>+12 mo</button><button type="button" onClick={() => onRemove(member.id)} className="h-7 rounded-md border border-destructive/30 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10">Remove</button></div></td></tr>) : <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">{members.length ? "No members match those filters." : "No members yet. Register your first member above."}</td></tr>}
+        <div className="overflow-x-auto"><table className="w-full min-w-[860px] border-collapse text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Member</th><th className="px-3 py-3 font-medium">ID</th><th className="px-3 py-3 font-medium">Plan</th><th className="px-3 py-3 font-medium">Expires</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>
+          {filtered.length ? filtered.map((member) => <tr key={member.id} className="border-b border-border last:border-0 hover:bg-muted/30"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{member.name}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{member.id}</td><td className="whitespace-nowrap px-3 py-3.5">{PLAN_LABELS[member.plan]}</td><td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-muted-foreground">{member.expiresAt}</td><td className="px-3 py-3.5"><StatusBadge label={member.status} /></td><td className="px-3 py-3.5 text-right"><div className="inline-flex items-center gap-2"><button type="button" onClick={() => setQrMember(member)} className={`${smallButton} inline-flex items-center gap-1`}><QrCode className="size-3.5" />QR</button><button type="button" onClick={() => onRenew(member.id, 1)} className={smallButton}>Renew +1 mo</button><button type="button" onClick={() => onRenew(member.id, 12)} className={smallButton}>+12 mo</button><button type="button" onClick={() => onRemove(member.id)} className="h-7 rounded-md border border-destructive/30 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10">Remove</button></div></td></tr>) : <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">{members.length ? "No members match those filters." : "No members yet. Register your first member above."}</td></tr>}
         </tbody></table></div>
       </Panel>
+      {qrMember && <QrModal member={qrMember} onClose={() => setQrMember(null)} />}
     </main>
   );
 }
@@ -422,19 +589,31 @@ function SchedulePage({ sessions, instructors, onStatus }: { sessions: SessionRe
 function ScannerPage({ members, attendance, onScan }: { members: Member[]; attendance: AttendanceRecord[]; onScan: (value: string) => Promise<{ approved: boolean; message: string }> }) {
   const [identifier, setIdentifier] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showCamera, setShowCamera] = useState(false);
   const [last, setLast] = useState<{ approved: boolean; message: string } | null>(null);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!identifier.trim() || busy) return;
+  const busyRef = useRef(false);
+
+  async function runScan(value: string) {
+    const trimmed = value.trim();
+    if (!trimmed || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    setLast(await onScan(identifier.trim()));
+    setLast(await onScan(trimmed));
     setIdentifier("");
+    busyRef.current = false;
     setBusy(false);
   }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    runScan(identifier);
+  }
+
   return (
     <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
-      <Panel className="mx-auto max-w-2xl p-5 sm:p-8"><div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-foreground/10 text-foreground"><QrCode className="size-8" /></div><div className="mt-4 text-center"><h2 className="text-xl font-bold tracking-tight">Member barcode scanner</h2><p className="mt-2 text-sm text-muted-foreground">Scan a barcode or enter a member name or ID. Scanning again checks the member out.</p></div>
-        <form onSubmit={submit} className="mt-6 grid gap-3 sm:grid-cols-[1fr_auto]"><input autoFocus value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="Enter member ID or name" aria-label="Member ID or name" className="h-11 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /><button type="submit" disabled={busy} className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:opacity-50"><QrCode className="size-4" />{busy ? "Scanning..." : "Scan member"}</button></form>
+      <Panel className="mx-auto max-w-2xl p-5 sm:p-8"><div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-foreground/10 text-foreground"><QrCode className="size-8" /></div><div className="mt-4 text-center"><h2 className="text-xl font-bold tracking-tight">Member barcode scanner</h2><p className="mt-2 text-sm text-muted-foreground">Scan a member QR with the camera, or enter a member name or ID. Scanning again checks the member out.</p></div>
+        <form onSubmit={submit} className="mt-6 grid gap-3 sm:grid-cols-[1fr_auto_auto]"><input autoFocus value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="Enter member ID or name" aria-label="Member ID or name" className="h-11 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /><button type="submit" disabled={busy} className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:opacity-50"><QrCode className="size-4" />{busy ? "Scanning..." : "Scan member"}</button><button type="button" onClick={() => setShowCamera((open) => !open)} className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent">{showCamera ? <CameraOff className="size-4" /> : <Camera className="size-4" />}{showCamera ? "Stop camera" : "Use camera"}</button></form>
+        {showCamera && <div className="mt-4"><CameraScanner onDetect={runScan} /><p className="mt-2 text-center text-xs text-muted-foreground">Hold a member QR inside the frame. The same code is ignored for a few seconds so it won&apos;t check out by accident.</p></div>}
         {last && <div role="status" className={`mt-4 flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold ${last.approved ? "bg-muted text-foreground" : "bg-destructive/10 text-destructive"}`}>{last.approved ? <Check className="size-4" /> : <ShieldX className="size-4" />}{last.message}</div>}
         <div className="mt-5 border-t border-border pt-4 text-xs text-muted-foreground">{members.length} registered members.</div>
       </Panel>
@@ -624,7 +803,7 @@ export default function DashboardPage() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={reduceMotion ? undefined : { opacity: 0, y: 8, scale: 0.98 }}
               transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut" }}
-              className="fixed bottom-4 left-4 right-4 z-50 mx-auto flex max-w-sm items-center gap-2.5 rounded-lg border border-border bg-foreground px-4 py-3 text-sm text-background shadow-xl dark:bg-background dark:text-foreground sm:bottom-5 sm:left-auto sm:right-5"
+              className="fixed bottom-4 left-4 right-4 z-[70] mx-auto flex max-w-sm items-center gap-2.5 rounded-lg border border-border bg-foreground px-4 py-3 text-sm text-background shadow-xl dark:bg-background dark:text-foreground sm:bottom-5 sm:left-auto sm:right-5"
             >
               <Check className="size-4 shrink-0 text-background dark:text-foreground" />
               <span>{toastMessage}</span>
