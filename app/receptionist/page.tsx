@@ -1,17 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeftRight, Check, ClipboardList, CreditCard, IdCard, QrCode, Search, ShieldX, UserRound, Users, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { ArrowLeftRight, Camera, CameraOff, Check, ClipboardList, CreditCard, Download, IdCard, QrCode, Search, ShieldX, UserRound, Users, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useRouter } from "next/navigation";
+import QRCode from "qrcode";
+import jsQR from "jsqr";
 import {
   checkInMember,
   checkOutMember,
   getReceptionAttendance,
   getReceptionMembers,
+  logout,
   registerMember as registerMemberAction,
 } from "@/hook/actions";
 import type { GateAttendance, GateMember } from "@/hook/types";
-import { MEMBER_PLANS } from "@/lib/gym";
+import { MEMBER_PLANS, PLAN_LABELS } from "@/lib/gym";
 import { calcExpiry } from "@/lib/receptionist";
 
 type MemberStatus = "Active" | "Expired";
@@ -47,7 +51,7 @@ const fmtTime = (d: string | Date) =>
 const toMember = (m: GateMember): Member => ({
   id: m.id,
   name: m.name,
-  plan: m.plan,
+  plan: PLAN_LABELS[m.plan],
   expiryDate: fmtDate(m.expiresAt),
   status: m.status,
 });
@@ -172,6 +176,145 @@ function AttendanceTable({
   );
 }
 
+/* ---------- QR (drawn on canvas; encodes only the member ID) ---------- */
+function QrCanvas({ value, size = 240, canvasRef }: { value: string; size?: number; canvasRef: RefObject<HTMLCanvasElement | null> }) {
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    QRCode.toCanvas(canvasRef.current, value, {
+      width: size,
+      margin: 2,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    }).catch(() => {});
+  }, [value, size, canvasRef]);
+  return <canvas ref={canvasRef} width={size} height={size} className="rounded-lg border border-border bg-white" aria-label={`QR code for ${value}`} />;
+}
+
+function downloadQr(canvas: HTMLCanvasElement | null, memberId: string) {
+  if (!canvas) return;
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${memberId}-qr.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, "image/png");
+}
+
+function QrModal({ member, onClose }: { member: Member; onClose: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`QR code for ${member.name}`}
+        onClick={(e) => e.stopPropagation()}
+        className="flex w-full max-w-sm flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xl"
+      >
+        <div className="text-center">
+          <h2 className="text-base font-semibold tracking-tight">{member.name}</h2>
+          <p className="mt-1 font-mono text-xs text-muted-foreground">{member.id}</p>
+        </div>
+        <QrCanvas value={member.id} canvasRef={canvasRef} />
+        <p className="text-center text-xs text-muted-foreground">This QR only contains the member ID. Scan it at the gate.</p>
+        <div className="flex w-full gap-2">
+          <button type="button" onClick={() => downloadQr(canvasRef.current, member.id)} className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+            <Download className="size-4" /> Download
+          </button>
+          <button type="button" onClick={onClose} className="inline-flex h-10 flex-1 items-center justify-center rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- camera scanner (jsQR on video frames) ---------- */
+function CameraScanner({ onDetect }: { onDetect: (text: string) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const onDetectRef = useRef(onDetect);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    onDetectRef.current = onDetect;
+  }, [onDetect]);
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let raf = 0;
+    let stopped = false;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const tick = () => {
+      const v = videoRef.current;
+      if (stopped || !v || !ctx) return;
+      if (v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth) {
+        canvas.width = v.videoWidth;
+        canvas.height = v.videoHeight;
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+        if (code?.data) {
+          stopped = true;
+          onDetectRef.current(code.data.trim());
+          return;
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+
+    (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError("Camera is not available. Use HTTPS or localhost.");
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const v = videoRef.current;
+        if (!v) return;
+        v.srcObject = stream;
+        await v.play();
+        raf = requestAnimationFrame(tick);
+      } catch {
+        setError("Could not access the camera. Check browser permissions.");
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  if (error) return <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>;
+
+  return (
+    <div className="relative overflow-hidden rounded-lg border border-border bg-black">
+      <video ref={videoRef} playsInline muted className="aspect-video w-full object-cover" />
+      <div className="pointer-events-none absolute inset-0 m-auto size-40 rounded-lg border-2 border-white/70" />
+    </div>
+  );
+}
+
 /* ---------- views ---------- */
 function ScannerAndMembersView({
   members,
@@ -198,6 +341,8 @@ function ScannerAndMembersView({
   const [fullName, setFullName] = useState("");
   const [plan, setPlan] = useState<string>(MEMBER_PLANS[0]);
   const [submitting, setSubmitting] = useState(false);
+  const [showCamera, setShowCamera] = useState(false);
+  const [issuedMember, setIssuedMember] = useState<Member | null>(null);
 
   const calculatedExpiry = useMemo(() => fmtDate(calcExpiry(plan)), [plan]);
 
@@ -239,6 +384,7 @@ function ScannerAndMembersView({
     setFullName("");
     setScanInput(created.id);
     setScannedMemberId(created.id);
+    setIssuedMember(created);
   };
 
   const isExpired = verifiedMember?.status === "Expired";
@@ -249,7 +395,7 @@ function ScannerAndMembersView({
         <Panel className="flex h-full flex-col gap-4 p-4 sm:p-5">
           <header>
             <h2 className="text-base font-semibold tracking-tight">Barcode and ID lookup</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Scan a member barcode or search by name or ID.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Scan a member QR with the camera or search by name or ID.</p>
           </header>
           <form
             onSubmit={(e) => {
@@ -276,7 +422,23 @@ function ScannerAndMembersView({
             <button type="submit" className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
               <QrCode className="size-4" /> Scan
             </button>
+            <button
+              type="button"
+              onClick={() => setShowCamera((s) => !s)}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent"
+            >
+              {showCamera ? <CameraOff className="size-4" /> : <Camera className="size-4" />}
+              {showCamera ? "Stop camera" : "Use camera"}
+            </button>
           </form>
+          {showCamera && (
+            <CameraScanner
+              onDetect={(text) => {
+                setShowCamera(false); // unmounting the scanner releases the camera
+                handleScan(text);
+              }}
+            />
+          )}
         </Panel>
 
         <Panel className="flex h-full flex-col gap-4 p-4 sm:p-5">
@@ -337,7 +499,7 @@ function ScannerAndMembersView({
         <Panel className="p-4 sm:p-5">
           <header className="mb-4">
             <h2 className="text-base font-semibold tracking-tight">Register new member</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Create a profile and issue a digital ForgeFit pass.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Create a profile and issue a digital ForgeFit pass with a QR code.</p>
           </header>
           <form onSubmit={handleRegister} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm font-medium sm:col-span-2">
@@ -354,7 +516,7 @@ function ScannerAndMembersView({
             <label className="flex flex-col gap-1.5 text-sm font-medium sm:col-span-2">
               Plan
               <select value={plan} onChange={(e) => setPlan(e.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                {MEMBER_PLANS.map((p) => <option key={p} value={p}>{p}</option>)}
+                {MEMBER_PLANS.map((p) => <option key={p} value={p}>{PLAN_LABELS[p]}</option>)}
               </select>
             </label>
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-sm sm:col-span-2">
@@ -370,9 +532,24 @@ function ScannerAndMembersView({
         </Panel>
         <Panel className="flex flex-col gap-4 p-4 sm:p-5">
           <h2 className="text-base font-semibold tracking-tight">Membership card preview</h2>
-          {previewMember ? <ForgeFitPassCard member={previewMember} compact /> : <p className="text-sm text-muted-foreground">Register a member to preview their pass.</p>}
+          {previewMember ? (
+            <>
+              <ForgeFitPassCard member={previewMember} compact />
+              <button
+                type="button"
+                onClick={() => setIssuedMember(previewMember)}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent"
+              >
+                <QrCode className="size-4" /> Show QR code
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">Register a member to preview their pass.</p>
+          )}
         </Panel>
       </section>
+
+      {issuedMember && <QrModal member={issuedMember} onClose={() => setIssuedMember(null)} />}
     </div>
   );
 }
@@ -427,6 +604,7 @@ function MembersDirectoryView({
 }) {
   const [query, setQuery] = useState("");
   const [selectedPassMember, setSelectedPassMember] = useState<Member | null>(null);
+  const [qrMember, setQrMember] = useState<Member | null>(null);
   const filtered = useMemo(() => {
     const n = query.trim().toLowerCase();
     return members.filter((m) => !n || `${m.name} ${m.id}`.toLowerCase().includes(n));
@@ -475,6 +653,7 @@ function MembersDirectoryView({
                   <td className="whitespace-nowrap px-3 py-3 text-right">
                     <div className="inline-flex items-center gap-2">
                       <button type="button" onClick={() => setSelectedPassMember(member)} className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:bg-accent">Pass</button>
+                      <button type="button" onClick={() => setQrMember(member)} className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:bg-accent">QR</button>
                       <button type="button" disabled={member.status === "Expired"} onClick={() => onCheckIn(member)} className="h-8 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">Check in</button>
                     </div>
                   </td>
@@ -491,12 +670,14 @@ function MembersDirectoryView({
           <QrCode className="size-4" /> Open Barcode Scanner
         </button>
       </aside>
+      {qrMember && <QrModal member={qrMember} onClose={() => setQrMember(null)} />}
     </div>
   );
 }
 
 /* ---------- page ---------- */
 export default function ReceptionistPage() {
+  const router = useRouter();
   const [view, setView] = useState<PageView>("scanner");
   const [members, setMembers] = useState<Member[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
@@ -516,12 +697,27 @@ export default function ReceptionistPage() {
   useEffect(() => {
     (async () => {
       const [m, a] = await Promise.all([getReceptionMembers(), getReceptionAttendance()]);
+      if (!m.success && m.message === "Unauthorized") {
+        router.replace("/");
+        return;
+      }
       if (m.success) setMembers(m.members.map(toMember));
       else setToast({ message: m.message, tone: "error" });
       if (a.success) setAttendance(a.attendance.map(toRecord));
       else setToast({ message: a.message, tone: "error" });
       setLoading(false);
     })();
+  }, [router]);
+
+  // Keep the gate feed fresh when other staff scan members: refresh every 20s while the tab is visible
+  useEffect(() => {
+    const interval = window.setInterval(async () => {
+      if (document.hidden) return;
+      const [m, a] = await Promise.all([getReceptionMembers(), getReceptionAttendance()]);
+      if (m.success) setMembers(m.members.map(toMember));
+      if (a.success) setAttendance(a.attendance.map(toRecord));
+    }, 20000);
+    return () => window.clearInterval(interval);
   }, []);
 
   const registerMember = async (input: NewMember) => {
@@ -560,6 +756,11 @@ export default function ReceptionistPage() {
     showToast(`Check-out recorded for ${member.name}`);
   };
 
+  const signOut = async () => {
+    await logout();
+    router.replace("/");
+  };
+
   const body =
     view === "scanner" ? (
       <ScannerAndMembersView
@@ -587,13 +788,18 @@ export default function ReceptionistPage() {
             <h1 className="mt-1 text-2xl font-bold tracking-tight">Member operations</h1>
             <p className="mt-1 text-sm text-muted-foreground">Scan members, review attendance, and manage issued passes.</p>
           </div>
-          <nav aria-label="Member operations" className="flex w-full gap-1 overflow-x-auto rounded-lg border border-border bg-muted p-1 sm:w-auto">
-            {PAGE_TABS.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" aria-current={view === id ? "page" : undefined} onClick={() => setView(id)} className={`inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-md px-3 text-xs font-medium transition-colors sm:text-sm ${view === id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
-                <Icon className="size-4" /> {label}
-              </button>
-            ))}
-          </nav>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            <nav aria-label="Member operations" className="flex w-full gap-1 overflow-x-auto rounded-lg border border-border bg-muted p-1 sm:w-auto">
+              {PAGE_TABS.map(({ id, label, icon: Icon }) => (
+                <button key={id} type="button" aria-current={view === id ? "page" : undefined} onClick={() => setView(id)} className={`inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-md px-3 text-xs font-medium transition-colors sm:text-sm ${view === id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+                  <Icon className="size-4" /> {label}
+                </button>
+              ))}
+            </nav>
+            <button type="button" onClick={signOut} className="h-10 whitespace-nowrap rounded-md border border-input bg-background px-4 text-sm font-medium transition-colors hover:bg-accent">
+              Sign out
+            </button>
+          </div>
         </header>
 
         {loading ? (
@@ -622,7 +828,7 @@ export default function ReceptionistPage() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={reduceMotion ? undefined : { opacity: 0, y: 8, scale: 0.98 }}
               transition={{ duration: reduceMotion ? 0 : 0.2, ease: "easeOut" }}
-              className={`fixed bottom-4 left-4 right-4 z-50 mx-auto flex max-w-sm items-center gap-3 rounded-lg border border-border px-4 py-3 text-sm shadow-xl sm:bottom-5 sm:left-auto sm:right-5 ${toast.tone === "error" ? "bg-destructive text-destructive-foreground" : "bg-foreground text-background"}`}
+              className={`fixed bottom-4 left-4 right-4 z-[60] mx-auto flex max-w-sm items-center gap-3 rounded-lg border border-border px-4 py-3 text-sm shadow-xl sm:bottom-5 sm:left-auto sm:right-5 ${toast.tone === "error" ? "bg-destructive text-destructive-foreground" : "bg-foreground text-background"}`}
             >
               {toast.tone === "error" ? <ShieldX className="size-4 shrink-0" /> : <Check className="size-4 shrink-0" />}
               <span>{toast.message}</span>

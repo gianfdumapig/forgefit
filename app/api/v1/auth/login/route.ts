@@ -29,6 +29,11 @@ export async function POST(req: NextRequest) {
         { success: false, message: "User doesn't exist" },
         { status: 400 },
       );
+    if (user.isActive === false)
+      return NextResponse.json(
+        { success: false, message: "This account is deactivated" },
+        { status: 403 },
+      );
     const checkPassword = await bcrypt.compare(password, user.password);
     if (!checkPassword)
       return NextResponse.json(

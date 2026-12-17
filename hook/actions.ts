@@ -1,16 +1,19 @@
 import type {
-  AddReceptionistInput,
+  AddMemberInput,
+  AddStaffInput,
   ApiResult,
+  AssignedMember,
   AssignSessionInput,
   AttendanceRecord,
   DashboardStats,
   GateAttendance,
   GateMember,
   Instructor,
+  InstructorProfile,
+  InstructorSession,
   InstructorStatus,
   Member,
   Receptionist,
-  RegisterMemberInput,
   RegisterPayload,
   SessionRecord,
   SessionStatus,
@@ -90,17 +93,35 @@ async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>
 
 export const getStats = () => request<{ stats: DashboardStats }>(`${ADMIN}/stats`);
 
+// staff
 export const getStaff = () =>
   request<{ receptionists: Receptionist[]; instructors: Instructor[] }>(`${ADMIN}/staff`);
 
-export const addReceptionist = (input: AddReceptionistInput) =>
+export const addStaff = (input: AddStaffInput) =>
   request<object>(`${ADMIN}/staff`, { method: "POST", body: JSON.stringify(input) });
+
+export const setStaffActive = (id: string, isActive: boolean) =>
+  request<object>(`${ADMIN}/staff/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) });
 
 export const setInstructorStatus = (id: string, status: InstructorStatus) =>
   request<object>(`${ADMIN}/instructors/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
 
+// members
 export const getMembers = () => request<{ members: Member[] }>(`${ADMIN}/members`);
 
+export const addMember = (input: AddMemberInput) =>
+  request<object>(`${ADMIN}/members`, { method: "POST", body: JSON.stringify(input) });
+
+export const renewMember = (id: string, renewMonths: number) =>
+  request<object>(`${ADMIN}/members/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ renewMonths }),
+  });
+
+export const removeMember = (id: string) =>
+  request<object>(`${ADMIN}/members/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+// sessions
 export const getSessions = () => request<{ sessions: SessionRecord[] }>(`${ADMIN}/sessions`);
 
 export const assignSession = (input: AssignSessionInput) =>
@@ -109,6 +130,7 @@ export const assignSession = (input: AssignSessionInput) =>
 export const setSessionStatus = (id: string, status: SessionStatus) =>
   request<object>(`${ADMIN}/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
 
+// attendance
 export const getAttendance = () => request<{ attendance: AttendanceRecord[] }>(`${ADMIN}/attendance`);
 
 export const scanMember = (identifier: string) =>
@@ -118,25 +140,47 @@ export const scanMember = (identifier: string) =>
   });
 //end of admin
 
+//recep
 //receptionist
 const RECEPTION = "/api/v1/receptionist";
 
 export const getReceptionMembers = () => request<{ members: GateMember[] }>(`${RECEPTION}/members`);
 
-export const registerMember = (input: RegisterMemberInput) =>
-  request<{ member: GateMember }>(`${RECEPTION}/members`, { method: "POST", body: JSON.stringify(input) });
+export const registerMember = (input: { name: string; plan: string }) =>
+  request<{ member: GateMember }>(`${RECEPTION}/members`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 
-export const getReceptionAttendance = () => request<{ attendance: GateAttendance[] }>(`${RECEPTION}/attendance`);
+export const getReceptionAttendance = () =>
+  request<{ attendance: GateAttendance[] }>(`${RECEPTION}/attendance`);
 
 export const checkInMember = (memberId: string) =>
-  request<{ approved: boolean; record: GateAttendance }>(`${RECEPTION}/attendance`, {
+  request<{ approved: boolean; record: GateAttendance }>(`${RECEPTION}/attendance/check-in`, {
     method: "POST",
     body: JSON.stringify({ memberId }),
   });
 
 export const checkOutMember = (memberId: string) =>
-  request<{ record: GateAttendance }>(`${RECEPTION}/attendance`, {
-    method: "PATCH",
+  request<{ record: GateAttendance }>(`${RECEPTION}/attendance/check-out`, {
+    method: "POST",
     body: JSON.stringify({ memberId }),
   });
 //end of receptionist
+//enf of recep
+
+//instructor
+const INSTRUCTOR = "/api/v1/instructor";
+
+export const getInstructorProfile = () => request<{ profile: InstructorProfile }>(`${INSTRUCTOR}/me`);
+
+export const setMyStatus = (status: InstructorStatus) =>
+  request<object>(`${INSTRUCTOR}/me`, { method: "PATCH", body: JSON.stringify({ status }) });
+
+export const getMySessions = () => request<{ sessions: InstructorSession[] }>(`${INSTRUCTOR}/sessions`);
+
+export const setMySessionStatus = (id: string, status: SessionStatus) =>
+  request<object>(`${INSTRUCTOR}/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+
+export const getMyMembers = () => request<{ members: AssignedMember[] }>(`${INSTRUCTOR}/members`);
+//end of instructor

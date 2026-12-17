@@ -1,42 +1,48 @@
-import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/connect";
-import memberModel from "@/models/memberSchema";
-import { MEMBER_PLANS } from "@/lib/gym";
+import { fail, requireRole, serverError, unauthorized } from "@/lib/auth";
+import { isOneOf, MEMBER_PLANS } from "@/lib/gym";
+import { nextMemberId } from "@/lib/member";
+import { calcExpiry } from "@/lib/receptionist";
 import { serializeGateMember } from "@/lib/serialize";
-import { calcExpiry, generateMemberCode } from "@/lib/receptionist";
+import memberModel from "@/models/memberSchema";
+import { NextRequest, NextResponse } from "next/server";
 
-
-export async function GET() {
-  await connectDB();
-  const docs = await memberModel.find().sort({ createdAt: -1 }).lean();
-  return NextResponse.json({ success: true, message: "Members loaded", members: docs.map(serializeGateMember) });
+export async function GET(req: NextRequest) {
+  try {
+    if (!requireRole(req, ["admin", "receptionist"])) return unauthorized();
+    await connectDB();
+    const members = await memberModel.find().sort({ createdAt: -1 }).lean();
+    return NextResponse.json({ success: true, message: "OK", members: members.map(serializeGateMember) });
+  } catch (error) {
+    return serverError(error);
+  }
 }
 
 export async function POST(req: NextRequest) {
-  await connectDB();
-  const { name, plan } = await req.json();
+  try {
+    if (!requireRole(req, ["admin", "receptionist"])) return unauthorized();
+    await connectDB();
 
-  if (!name?.trim() || !(MEMBER_PLANS as readonly string[]).includes(plan)) {
-    return NextResponse.json({ success: false, message: "A valid name and plan are required" }, { status: 400 });
-  }
+    const { name, plan } = await req.json();
+    const cleanName = String(name ?? "").trim();
 
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      const doc = await memberModel.create({
-        memberId: generateMemberCode(),
-        name: name.trim(),
-        plan,
-        expiresAt: calcExpiry(plan),
-      });
-      return NextResponse.json(
-        { success: true, message: `${doc.name} registered`, member: serializeGateMember(doc) },
-        { status: 201 },
-      );
-    } catch (err: any) {
-      if (err?.code !== 11000) {
-        return NextResponse.json({ success: false, message: err?.message ?? "Could not register member" }, { status: 500 });
-      }
-    }
+    if (cleanName.length < 2) return fail("Enter the member's full name");
+    if (!isOneOf(MEMBER_PLANS, plan)) return fail("Choose a valid plan");
+
+    const member = await memberModel.create({
+      memberId: await nextMemberId(),
+      name: cleanName,
+      plan,
+      expiresAt: calcExpiry(plan),
+    });
+
+    return NextResponse.json(
+      { success: true, message: `${member.name} registered`, member: serializeGateMember(member) },
+      { status: 201 },
+    );
+  } catch (error) {
+    // Two receptionists registering at the same instant can pick the same ID
+    if ((error as { code?: number }).code === 11000) return fail("Member ID collision, please try again", 409);
+    return serverError(error);
   }
-  return NextResponse.json({ success: false, message: "Could not generate a unique member ID" }, { status: 500 });
 }

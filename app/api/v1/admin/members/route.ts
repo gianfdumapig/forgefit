@@ -33,9 +33,9 @@ export async function POST(req: NextRequest) {
       `FF-${new Date().getFullYear()}-${String((await memberModel.countDocuments()) + 1).padStart(4, "0")}`;
     if (await memberModel.exists({ memberId: id })) return fail("Member ID already exists", 409);
 
-    const member = await memberModel.create({ memberId: id, name, plan, expiresAt: expiry });
+    const member = await memberModel.create({ memberId: id, name: name.trim(), plan, expiresAt: expiry });
     return NextResponse.json(
-      { success: true, message: "Member registered", member: serializeMember(member) },
+      { success: true, message: `${member.name} registered (${member.memberId})`, member: serializeMember(member) },
       { status: 201 },
     );
   } catch (error) {

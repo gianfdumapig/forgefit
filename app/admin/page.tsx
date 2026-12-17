@@ -29,26 +29,30 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
-import { FLOOR_CAPACITY, INSTRUCTOR_STATUSES } from "@/lib/gym";
+import { FLOOR_CAPACITY, INSTRUCTOR_STATUSES, PLAN_LABELS } from "@/lib/gym";
 import * as actions from "@/hook/actions";
 import type {
-  AddReceptionistInput,
+  AddMemberInput,
+  AddStaffInput,
   AssignSessionInput,
   AttendanceRecord,
   DashboardStats,
   Instructor,
   InstructorStatus,
   Member,
+  MemberPlan,
   Receptionist,
   SessionRecord,
   SessionStatus,
   ShiftLabel,
+  StaffRole,
 } from "@/hook/types";
 
 type NavItem = { id: string; label: string; icon: LucideIcon };
 
 const navigation: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "members", label: "Members", icon: Users },
   { id: "staff", label: "Staff & Instructors", icon: IdCard },
   { id: "assign", label: "Instructors & Assign", icon: UserRoundCog },
   { id: "schedule", label: "Schedule", icon: CalendarDays },
@@ -57,6 +61,15 @@ const navigation: NavItem[] = [
 ];
 
 const membershipColors = ["bg-foreground", "bg-muted-foreground", "bg-secondary-foreground", "bg-destructive"];
+
+const fieldClass = "h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const primaryButton = "inline-flex h-10 items-center justify-center rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50";
+const smallButton = "h-7 whitespace-nowrap rounded-md border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:bg-accent";
+
+function plusMonths(date: string, months: number) {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 + months, d)).toISOString().slice(0, 10);
+}
 
 function Panel({ children, className = "", delay = 0 }: { children: ReactNode; className?: string; delay?: number }) {
   const reduceMotion = useReducedMotion();
@@ -244,38 +257,108 @@ function AttendanceTable({ rows, emptyMessage = "No attendance records found." }
   );
 }
 
-function StaffPage({ receptionists, instructors, onAddReceptionist }: { receptionists: Receptionist[]; instructors: Instructor[]; onAddReceptionist: (input: AddReceptionistInput) => Promise<boolean> }) {
-  const blank = { name: "", email: "", phone: "", password: "", shift: "Morning" as ShiftLabel };
+function MembersPage({
+  members,
+  today,
+  onAdd,
+  onRenew,
+  onRemove,
+}: {
+  members: Member[];
+  today: string;
+  onAdd: (input: AddMemberInput) => Promise<boolean>;
+  onRenew: (id: string, months: number) => Promise<boolean>;
+  onRemove: (id: string) => Promise<boolean>;
+}) {
+  const blank = { name: "", plan: "monthly" as MemberPlan, expiresAt: plusMonths(today, 1) };
   const [form, setForm] = useState(blank);
   const [saving, setSaving] = useState(false);
-  const set = <K extends keyof typeof blank>(key: K, value: (typeof blank)[K]) => setForm((current) => ({ ...current, [key]: value }));
-  const fieldClass = "h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"All" | "Active" | "Expired">("All");
+  const filtered = members.filter((member) => (filter === "All" || member.status === filter) && `${member.name} ${member.id}`.toLowerCase().includes(query.toLowerCase()));
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
     setSaving(true);
-    const ok = await onAddReceptionist({ ...form, name: form.name.trim() });
+    const ok = await onAdd({ ...form, name: form.name.trim() });
     if (ok) setForm(blank);
     setSaving(false);
   }
 
   return (
     <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
-      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Add receptionist</h2><p className="mt-1 text-sm text-muted-foreground">Create a front-desk staff account.</p></div>
+      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Register member</h2><p className="mt-1 text-sm text-muted-foreground">A member ID like FF-2026-0001 is generated automatically.</p></div>
+        <form onSubmit={submit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
+          <label className="grid gap-1.5 text-sm font-medium">Full name<input type="text" required value={form.name} onChange={(event) => setForm((c) => ({ ...c, name: event.target.value }))} placeholder="e.g. Elena Rostova" className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Plan<select value={form.plan} onChange={(event) => setForm((c) => ({ ...c, plan: event.target.value as MemberPlan }))} className={fieldClass}>{(Object.keys(PLAN_LABELS) as MemberPlan[]).map((plan) => <option key={plan} value={plan}>{PLAN_LABELS[plan]}</option>)}</select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Membership expires<input type="date" required min={today} value={form.expiresAt} onChange={(event) => setForm((c) => ({ ...c, expiresAt: event.target.value }))} className={fieldClass} /></label>
+          <button type="submit" disabled={saving} className={primaryButton}>{saving ? "Registering..." : "Register member"}</button>
+        </form>
+      </Panel>
+
+      <Panel className="p-4 sm:p-5">
+        <header className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div><h2 className="text-base font-bold tracking-tight">All members</h2><p className="mt-1 text-sm text-muted-foreground">Showing {filtered.length} of {members.length}</p></div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name or ID" aria-label="Search members" className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-56" /></label>
+            <select value={filter} onChange={(event) => setFilter(event.target.value as "All" | "Active" | "Expired")} aria-label="Filter status" className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>All</option><option>Active</option><option>Expired</option></select>
+          </div>
+        </header>
+        <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Member</th><th className="px-3 py-3 font-medium">ID</th><th className="px-3 py-3 font-medium">Plan</th><th className="px-3 py-3 font-medium">Expires</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>
+          {filtered.length ? filtered.map((member) => <tr key={member.id} className="border-b border-border last:border-0 hover:bg-muted/30"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{member.name}</td><td className="whitespace-nowrap px-3 py-3.5 text-muted-foreground">{member.id}</td><td className="whitespace-nowrap px-3 py-3.5">{PLAN_LABELS[member.plan]}</td><td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-muted-foreground">{member.expiresAt}</td><td className="px-3 py-3.5"><StatusBadge label={member.status} /></td><td className="px-3 py-3.5 text-right"><div className="inline-flex items-center gap-2"><button type="button" onClick={() => onRenew(member.id, 1)} className={smallButton}>Renew +1 mo</button><button type="button" onClick={() => onRenew(member.id, 12)} className={smallButton}>+12 mo</button><button type="button" onClick={() => onRemove(member.id)} className="h-7 rounded-md border border-destructive/30 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10">Remove</button></div></td></tr>) : <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">{members.length ? "No members match those filters." : "No members yet. Register your first member above."}</td></tr>}
+        </tbody></table></div>
+      </Panel>
+    </main>
+  );
+}
+
+function StaffPage({
+  receptionists,
+  instructors,
+  onAddStaff,
+  onToggleActive,
+}: {
+  receptionists: Receptionist[];
+  instructors: Instructor[];
+  onAddStaff: (input: AddStaffInput) => Promise<boolean>;
+  onToggleActive: (id: string, isActive: boolean) => Promise<boolean>;
+}) {
+  const blank = { name: "", email: "", phone: "", password: "", role: "receptionist" as StaffRole, shift: "Morning" as ShiftLabel, specialization: "" };
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  const set = <K extends keyof typeof blank>(key: K, value: (typeof blank)[K]) => setForm((current) => ({ ...current, [key]: value }));
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    const ok = await onAddStaff({ ...form, name: form.name.trim(), specialization: form.specialization.trim() });
+    if (ok) setForm(blank);
+    setSaving(false);
+  }
+
+  return (
+    <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <Panel className="p-4 sm:p-5"><div className="mb-4"><h2 className="text-base font-bold tracking-tight">Add staff</h2><p className="mt-1 text-sm text-muted-foreground">Create a receptionist or instructor account.</p></div>
         <form onSubmit={submit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-3">
           <label className="grid gap-1.5 text-sm font-medium">Full name<input type="text" required value={form.name} onChange={(event) => set("name", event.target.value)} placeholder="e.g. Bianca Navarro" className={fieldClass} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Email<input type="email" required value={form.email} onChange={(event) => set("email", event.target.value)} placeholder="bianca@forgefit.com" className={fieldClass} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Phone<input type="tel" required value={form.phone} onChange={(event) => set("phone", event.target.value)} placeholder="09123456789" className={fieldClass} /></label>
           <label className="grid gap-1.5 text-sm font-medium">Temporary password<input type="password" required minLength={8} value={form.password} onChange={(event) => set("password", event.target.value)} placeholder="At least 8 characters" className={fieldClass} /></label>
-          <label className="grid gap-1.5 text-sm font-medium">Shift<select value={form.shift} onChange={(event) => set("shift", event.target.value as ShiftLabel)} className={fieldClass}><option>Morning</option><option>Afternoon</option><option>Evening</option></select></label>
-          <button type="submit" disabled={saving} className="inline-flex h-10 items-center justify-center rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:opacity-50">{saving ? "Adding..." : "Add receptionist"}</button>
+          <label className="grid gap-1.5 text-sm font-medium">Role<select value={form.role} onChange={(event) => set("role", event.target.value as StaffRole)} className={fieldClass}><option value="receptionist">Receptionist</option><option value="instructor">Instructor</option></select></label>
+          {form.role === "receptionist" ? (
+            <label className="grid gap-1.5 text-sm font-medium">Shift<select value={form.shift} onChange={(event) => set("shift", event.target.value as ShiftLabel)} className={fieldClass}><option>Morning</option><option>Afternoon</option><option>Evening</option></select></label>
+          ) : (
+            <label className="grid gap-1.5 text-sm font-medium">Specialization<input type="text" required value={form.specialization} onChange={(event) => set("specialization", event.target.value)} placeholder="e.g. Yoga, Mobility" className={fieldClass} /></label>
+          )}
+          <div className="md:col-span-3"><button type="submit" disabled={saving} className={primaryButton}>{saving ? "Adding..." : `Add ${form.role}`}</button></div>
         </form>
       </Panel>
 
       <section className="grid items-stretch gap-4 xl:grid-cols-2">
-        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Receptionists</h2><span className="text-xs text-muted-foreground">{receptionists.length} staff</span></div><div className="overflow-x-auto"><table className="w-full min-w-[420px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Name</th><th className="px-3 py-3 font-medium">Shift</th><th className="px-3 py-3 font-medium">Status</th></tr></thead><tbody>{receptionists.map((rec) => <tr key={rec.id} className="border-b border-border last:border-0"><td className="px-3 py-3.5 font-medium">{rec.name}</td><td className="px-3 py-3.5 text-muted-foreground">{rec.shift}</td><td className="px-3 py-3.5"><StatusBadge label={rec.status} /></td></tr>)}</tbody></table></div></Panel>
-        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Instructors</h2><span className="text-xs text-muted-foreground">{instructors.length} shown</span></div><div className="overflow-x-auto"><table className="w-full min-w-[540px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Instructor</th><th className="px-3 py-3 font-medium">Specialties</th><th className="px-3 py-3 font-medium">Status</th></tr></thead><tbody>{instructors.map((inst) => <tr key={inst.id} className="border-b border-border last:border-0"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{inst.name}</td><td className="px-3 py-3.5 text-muted-foreground">{inst.specialties}</td><td className="px-3 py-3.5"><StatusBadge label={inst.status} /></td></tr>)}</tbody></table></div></Panel>
+        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Receptionists</h2><span className="text-xs text-muted-foreground">{receptionists.length} staff</span></div><div className="overflow-x-auto"><table className="w-full min-w-[480px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Name</th><th className="px-3 py-3 font-medium">Shift</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>{receptionists.map((rec) => <tr key={rec.id} className="border-b border-border last:border-0"><td className="px-3 py-3.5 font-medium">{rec.name}</td><td className="px-3 py-3.5 text-muted-foreground">{rec.shift}</td><td className="px-3 py-3.5"><StatusBadge label={rec.status} /></td><td className="px-3 py-3.5 text-right"><button type="button" onClick={() => onToggleActive(rec.id, rec.status !== "Active")} className={smallButton}>{rec.status === "Active" ? "Deactivate" : "Activate"}</button></td></tr>)}{!receptionists.length && <tr><td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">No receptionists yet.</td></tr>}</tbody></table></div></Panel>
+        <Panel className="p-4 sm:p-5"><div className="mb-3 flex items-center justify-between"><h2 className="text-base font-bold tracking-tight">Instructors</h2><span className="text-xs text-muted-foreground">{instructors.length} shown</span></div><div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm"><thead><tr className="border-b border-border text-xs text-muted-foreground"><th className="px-3 py-3 font-medium">Instructor</th><th className="px-3 py-3 font-medium">Specialties</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Action</th></tr></thead><tbody>{instructors.map((inst) => <tr key={inst.id} className="border-b border-border last:border-0"><td className="whitespace-nowrap px-3 py-3.5 font-medium">{inst.name}</td><td className="px-3 py-3.5 text-muted-foreground">{inst.specialties}</td><td className="px-3 py-3.5"><StatusBadge label={inst.isActive ? inst.status : "Inactive"} /></td><td className="px-3 py-3.5 text-right"><button type="button" onClick={() => onToggleActive(inst.id, !inst.isActive)} className={smallButton}>{inst.isActive ? "Deactivate" : "Activate"}</button></td></tr>)}{!instructors.length && <tr><td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">No instructors yet.</td></tr>}</tbody></table></div></Panel>
       </section>
       <p className="text-sm text-muted-foreground">Members are customers. Receptionists register and manage them.</p>
     </main>
@@ -283,33 +366,37 @@ function StaffPage({ receptionists, instructors, onAddReceptionist }: { receptio
 }
 
 function AssignPage({ instructors, members, sessions, today, onInstructorStatus, onAssign }: { instructors: Instructor[]; members: Member[]; sessions: SessionRecord[]; today: string; onInstructorStatus: (id: string, status: InstructorStatus) => void; onAssign: (assignment: AssignSessionInput) => void }) {
-  const [memberId, setMemberId] = useState(members[0]?.id ?? "");
+  const [memberId, setMemberId] = useState("");
   const [activity, setActivity] = useState("Yoga & Mobility");
   const [date, setDate] = useState(today);
   const [time, setTime] = useState("10:00 AM");
-  const [instructorName, setInstructorName] = useState(instructors[0]?.name ?? "");
+  const [instructorName, setInstructorName] = useState("");
+  const [status, setStatus] = useState<"Confirmed" | "Pending">("Confirmed");
+  const activeMemberId = members.some((member) => member.id === memberId) ? memberId : (members[0]?.id ?? "");
+  const activeInstructorName = instructors.some((inst) => inst.name === instructorName) ? instructorName : (instructors[0]?.name ?? "");
   const available = (instructor: Instructor) => instructor.status !== "Unavailable" && instructor.status !== "Off Duty" && !sessions.some((session) => session.instructorName === instructor.name && session.date === date && session.time === time && session.status !== "Declined");
-  const selectedInstructor = instructors.find((item) => item.name === instructorName);
+  const selectedInstructor = instructors.find((item) => item.name === activeInstructorName);
+  const canSubmit = Boolean(activeMemberId && selectedInstructor && available(selectedInstructor));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const member = members.find((item) => item.id === memberId);
-    if (!member || !selectedInstructor || !available(selectedInstructor)) return;
-    onAssign({ memberId: member.id, activity, date, time, instructorId: selectedInstructor.id });
+    if (!canSubmit || !selectedInstructor) return;
+    onAssign({ memberId: activeMemberId, activity, date, time, instructorId: selectedInstructor.id, status });
   }
   return (
     <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-6">
       <section aria-label="Instructor roster" className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {instructors.map((inst, index) => <Panel key={inst.id} delay={Math.min(index * 0.035, 0.24)} className="flex h-full flex-col gap-3 p-4"><header><h2 className="text-sm font-bold">{inst.name}</h2><p className="mt-1 text-xs text-muted-foreground">{inst.specialties}</p></header><label className="grid gap-1.5 text-xs font-medium">Status<select aria-label={`${inst.name} status`} value={inst.status} onChange={(event) => onInstructorStatus(inst.id, event.target.value as InstructorStatus)} className="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">{INSTRUCTOR_STATUSES.map((status) => <option key={status}>{status}</option>)}</select></label><div className="mt-auto border-t border-border pt-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">{inst.assignedMembersCount} assigned members</p><p className="mt-1">Open: {inst.openSlots.join(", ") || "No open slots"}</p></div></Panel>)}
-        {!instructors.length && <p className="text-sm text-muted-foreground">No instructors yet. Register users with the instructor role to see them here.</p>}
+        {instructors.map((inst, index) => <Panel key={inst.id} delay={Math.min(index * 0.035, 0.24)} className="flex h-full flex-col gap-3 p-4"><header><h2 className="text-sm font-bold">{inst.name}</h2><p className="mt-1 text-xs text-muted-foreground">{inst.specialties}</p></header><label className="grid gap-1.5 text-xs font-medium">Status<select aria-label={`${inst.name} status`} value={inst.status} onChange={(event) => onInstructorStatus(inst.id, event.target.value as InstructorStatus)} className="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">{INSTRUCTOR_STATUSES.map((value) => <option key={value}>{value}</option>)}</select></label><div className="mt-auto border-t border-border pt-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">{inst.assignedMembersCount} assigned members</p><p className="mt-1">Open today: {inst.openSlots.join(", ") || "No open slots"}</p></div></Panel>)}
+        {!instructors.length && <p className="text-sm text-muted-foreground">No active instructors yet. Add one from the Staff tab.</p>}
       </section>
-      <Panel className="p-4 sm:p-5"><h2 className="mb-1 text-base font-bold tracking-tight">Find and assign an available instructor</h2><p className="mb-5 text-sm text-muted-foreground">Choose a member, activity, time and instructor.</p>
+      <Panel className="p-4 sm:p-5"><h2 className="mb-1 text-base font-bold tracking-tight">Find and assign an available instructor</h2><p className="mb-5 text-sm text-muted-foreground">Only active members and active instructors are listed.</p>
         <form onSubmit={submit} className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <label className="grid gap-1.5 text-sm font-medium">Member<select required value={memberId} onChange={(event) => setMemberId(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{members.map((member) => <option key={member.id} value={member.id}>{member.name} ({member.id})</option>)}</select></label>
-          <label className="grid gap-1.5 text-sm font-medium">Activity<select value={activity} onChange={(event) => setActivity(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>Yoga & Mobility</option><option>Strength Training</option><option>Cardio HIIT</option><option>Zumba Rhythm</option></select></label>
-          <label className="grid gap-1.5 text-sm font-medium">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /></label>
-          <label className="grid gap-1.5 text-sm font-medium">Time<select value={time} onChange={(event) => setTime(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"><option>8:00 AM</option><option>10:00 AM</option><option>4:00 PM</option><option>6:00 PM</option></select></label>
-          <label className="grid gap-1.5 text-sm font-medium md:col-span-2">Available instructor<select value={instructorName} onChange={(event) => setInstructorName(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{instructors.map((inst) => <option key={inst.id} value={inst.name} disabled={!available(inst)}>{inst.name} — {available(inst) ? "Available" : "Booked or unavailable"}</option>)}</select></label>
-          <div className="md:col-span-2 xl:col-span-3"><button type="submit" disabled={!selectedInstructor || !available(selectedInstructor)} className="inline-flex h-10 items-center justify-center rounded-md bg-foreground px-5 text-sm font-semibold text-background transition hover:bg-foreground/90 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50">Assign instructor and confirm</button></div>
+          <label className="grid gap-1.5 text-sm font-medium">Member<select required value={activeMemberId} onChange={(event) => setMemberId(event.target.value)} className={fieldClass}>{members.map((member) => <option key={member.id} value={member.id}>{member.name} ({member.id})</option>)}</select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Activity<select value={activity} onChange={(event) => setActivity(event.target.value)} className={fieldClass}><option>Yoga & Mobility</option><option>Strength Training</option><option>Cardio HIIT</option><option>Zumba Rhythm</option></select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Date<input type="date" min={today} value={date} onChange={(event) => setDate(event.target.value)} className={fieldClass} /></label>
+          <label className="grid gap-1.5 text-sm font-medium">Time<select value={time} onChange={(event) => setTime(event.target.value)} className={fieldClass}><option>8:00 AM</option><option>10:00 AM</option><option>4:00 PM</option><option>6:00 PM</option></select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Available instructor<select value={activeInstructorName} onChange={(event) => setInstructorName(event.target.value)} className={fieldClass}>{instructors.map((inst) => <option key={inst.id} value={inst.name} disabled={!available(inst)}>{inst.name} — {available(inst) ? "Available" : "Booked or unavailable"}</option>)}</select></label>
+          <label className="grid gap-1.5 text-sm font-medium">Booking<select value={status} onChange={(event) => setStatus(event.target.value as "Confirmed" | "Pending")} className={fieldClass}><option value="Confirmed">Confirm now</option><option value="Pending">Hold as pending</option></select></label>
+          <div className="md:col-span-2 xl:col-span-3"><button type="submit" disabled={!canSubmit} className={primaryButton}>{status === "Confirmed" ? "Assign instructor and confirm" : "Assign instructor and hold"}</button></div>
         </form>
       </Panel>
     </main>
@@ -412,6 +499,17 @@ export default function DashboardPage() {
     loadAll();
   }, [loadAll]);
 
+  // Live gate feed: refresh stats and scans every 20s while the tab is visible
+  useEffect(() => {
+    const interval = window.setInterval(async () => {
+      if (document.hidden) return;
+      const [s, at] = await Promise.all([actions.getStats(), actions.getAttendance()]);
+      if (s.success) setStats(s.stats);
+      if (at.success) setAttendance(at.attendance);
+    }, 20000);
+    return () => window.clearInterval(interval);
+  }, []);
+
   useEffect(() => {
     if (!toastMessage) return;
     const timeout = window.setTimeout(() => setToastMessage(""), 2600);
@@ -437,9 +535,16 @@ export default function DashboardPage() {
   }
 
   const updateSessionStatus = (id: string, status: SessionStatus) => run(actions.setSessionStatus(id, status));
-  const addReceptionist = (input: AddReceptionistInput) => run(actions.addReceptionist(input));
+  const addStaff = (input: AddStaffInput) => run(actions.addStaff(input));
+  const toggleStaffActive = (id: string, isActive: boolean) => run(actions.setStaffActive(id, isActive));
   const updateInstructorStatus = (id: string, status: InstructorStatus) => run(actions.setInstructorStatus(id, status));
   const assignSession = (input: AssignSessionInput) => run(actions.assignSession(input));
+  const addMember = (input: AddMemberInput) => run(actions.addMember(input));
+  const renewMember = (id: string, months: number) => run(actions.renewMember(id, months));
+  const removeMember = async (id: string) => {
+    if (!window.confirm("Remove this member? Their attendance and session history is kept.")) return false;
+    return run(actions.removeMember(id));
+  };
 
   async function scanMember(value: string) {
     const result = await actions.scanMember(value);
@@ -463,10 +568,19 @@ export default function DashboardPage() {
       stats={stats}
       onSessionStatus={(session, status) => updateSessionStatus(session.id, status)}
     />
+  ) : activeTab === "members" ? (
+    <MembersPage members={members} today={stats.today} onAdd={addMember} onRenew={renewMember} onRemove={removeMember} />
   ) : activeTab === "staff" ? (
-    <StaffPage receptionists={receptionists} instructors={instructors} onAddReceptionist={addReceptionist} />
+    <StaffPage receptionists={receptionists} instructors={instructors} onAddStaff={addStaff} onToggleActive={toggleStaffActive} />
   ) : activeTab === "assign" ? (
-    <AssignPage instructors={instructors} members={members} sessions={sessions} today={stats.today} onInstructorStatus={updateInstructorStatus} onAssign={assignSession} />
+    <AssignPage
+      instructors={instructors.filter((instructor) => instructor.isActive)}
+      members={members.filter((member) => member.status === "Active")}
+      sessions={sessions}
+      today={stats.today}
+      onInstructorStatus={updateInstructorStatus}
+      onAssign={assignSession}
+    />
   ) : activeTab === "schedule" ? (
     <SchedulePage sessions={sessions} instructors={instructors} onStatus={updateSessionStatus} />
   ) : activeTab === "scanner" ? (

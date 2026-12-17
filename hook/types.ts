@@ -14,6 +14,8 @@ export type RegisterPayload = {
 export type SessionStatus = "Confirmed" | "Pending" | "Completed" | "Declined";
 export type InstructorStatus = "Available" | "Currently Training" | "On Break" | "Unavailable" | "Off Duty";
 export type ShiftLabel = "Morning" | "Afternoon" | "Evening";
+export type StaffRole = "receptionist" | "instructor";
+export type MemberPlan = "monthly" | "pack" | "personal";
 
 export type SessionRecord = {
   id: string;
@@ -26,12 +28,19 @@ export type SessionRecord = {
   status: SessionStatus;
 };
 export type Receptionist = { id: string; name: string; shift: ShiftLabel; status: "Active" | "Inactive" };
-export type Member = { id: string; name: string };
+export type Member = {
+  id: string;
+  name: string;
+  plan: MemberPlan;
+  expiresAt: string;
+  status: "Active" | "Expired";
+};
 export type Instructor = {
   id: string;
   name: string;
   specialties: string;
   status: InstructorStatus;
+  isActive: boolean;
   assignedMembersCount: number;
   openSlots: string[];
 };
@@ -59,12 +68,20 @@ export type DashboardStats = {
   distribution: { label: string; percent: number }[];
 };
 
-export type AddReceptionistInput = {
+export type AddStaffInput = {
   name: string;
   email: string;
   phone: string;
   password: string;
+  role: StaffRole;
   shift: ShiftLabel;
+  specialization: string;
+};
+
+export type AddMemberInput = {
+  name: string;
+  plan: MemberPlan;
+  expiresAt: string;
 };
 
 export type AssignSessionInput = {
@@ -73,12 +90,13 @@ export type AssignSessionInput = {
   date: string;
   time: string;
   instructorId: string;
+  status: "Confirmed" | "Pending";
 };
 
 export type GateMember = {
   id: string;
   name: string;
-  plan: string;
+  plan: MemberPlan;
   expiresAt: string;
   status: "Active" | "Expired";
 };
@@ -92,6 +110,36 @@ export type GateAttendance = {
   result: "Approved" | "Denied";
 };
 
-export type RegisterMemberInput = { name: string; plan: string };
+export type InstructorProfile = {
+  id: string;
+  staffId: string;
+  name: string;
+  email: string;
+  phone: string;
+  specialization: string;
+  bio: string;
+  status: InstructorStatus;
+};
+
+export type InstructorSession = {
+  id: string;
+  activity: string;
+  memberId: string;
+  memberName: string;
+  date: string;
+  time: string;
+  status: SessionStatus;
+};
+
+export type AssignedMember = {
+  id: string;
+  name: string;
+  plan: MemberPlan;
+  expiresAt: string;
+  status: "Active" | "Expired";
+  sessionsTotal: number;
+  sessionsCompleted: number;
+  nextSession: { date: string; time: string } | null;
+};
 
 export type ApiResult<T> = ({ success: true; message: string } & T) | { success: false; message: string };

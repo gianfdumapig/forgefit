@@ -1,5 +1,4 @@
-import { formatTime } from "@/lib/gym";
-import { isExpired } from "@/lib/receptionist";
+import { formatTime, TIMEZONE } from "@/lib/gym";
 
 const cap = (s = "") => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -23,7 +22,13 @@ export const serializeAttendance = (a: any) => ({
   result: a.result,
 });
 
-export const serializeMember = (m: any) => ({ id: m.memberId, name: m.name });
+export const serializeMember = (m: any) => ({
+  id: m.memberId,
+  name: m.name,
+  plan: m.plan,
+  expiresAt: new Date(m.expiresAt).toLocaleDateString("en-CA", { timeZone: TIMEZONE }),
+  status: new Date(m.expiresAt) >= new Date() ? "Active" : "Expired",
+});
 
 export const serializeReceptionist = (u: any) => ({
   id: String(u._id),
@@ -37,7 +42,7 @@ export const serializeGateMember = (m: any) => ({
   name: m.name,
   plan: m.plan,
   expiresAt: new Date(m.expiresAt).toISOString(),
-  status: isExpired(m.expiresAt) ? ("Expired" as const) : ("Active" as const),
+  status: new Date(m.expiresAt) >= new Date() ? "Active" : "Expired",
 });
 
 export const serializeGateAttendance = (a: any) => ({
@@ -46,5 +51,5 @@ export const serializeGateAttendance = (a: any) => ({
   memberId: a.memberId,
   checkIn: new Date(a.checkIn).toISOString(),
   checkOut: a.checkOut ? new Date(a.checkOut).toISOString() : null,
-  result: a.result as "Approved" | "Denied",
+  result: a.result,
 });

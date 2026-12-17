@@ -15,3 +15,11 @@ export const todayStr = () => new Date().toLocaleDateString("en-CA", { timeZone:
 export const startOfToday = () => new Date(`${todayStr()}T00:00:00+08:00`);
 export const formatTime = (d: Date) =>
   d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: TIMEZONE });
+
+export type MemberPlan = (typeof MEMBER_PLANS)[number];
+
+export const PLAN_LABELS: Record<MemberPlan, string> = {
+  monthly: "Monthly Unlimited",
+  pack: "Session Pack",
+  personal: "Personal Training",
+};
